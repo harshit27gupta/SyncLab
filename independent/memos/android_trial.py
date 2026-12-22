@@ -1,0 +1,292 @@
+"""Exercise the released Moe Memos app on SyncLab's own KVM emulator.
+
+Server calibration is separate: this adapter performs one UI Post action per
+trial and polls independent server state. No scripted create/retry requests.
+"""
+
+import argparse
+import hashlib
+import json
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "studio"))
+from apk_upload import store_upload  # noqa: E402
+from calibrate import matching, request  # noqa: E402
+from server import SDK, UPLOADS, Studio  # noqa: E402
+
+APK_SHA256 = "4e260f299c791548256b3ad9cc6631d9c7dea6c0b6b6ad388e6bb16f27d8ac24"
+
+
+class UI:
+    def __init__(self, studio):
+        self.studio = studio
+
+    def hierarchy(self):
+        self.studio.check()
+        if not self.studio.owns():
+            raise RuntimeError("Refusing to use any other Android device")
+        dumped = self.studio.adb(
+            "shell", "uiautomator", "dump", "/sdcard/synclab-ui.xml", timeout=20
+        )
+        if dumped.returncode:
+            raise RuntimeError("UIAutomator dump failed")
+        xml = self.studio.adb("shell", "cat", "/sdcard/synclab-ui.xml")
+        return list(ET.fromstring(xml.stdout).iter("node"))
+
+    def wait(self, selector, timeout=35):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                found = [node for node in self.hierarchy() if selector(node.attrib)]
+                if found:
+                    return found
+            except ET.ParseError:
+                pass
+            time.sleep(1)
+        raise RuntimeError("Expected UI control not found")
+
+    def tap(self, node):
+        coords = [int(value) for value in re.findall(r"\d+", node.attrib["bounds"])]
+        if len(coords) != 4:
+            raise ValueError("Invalid UI bounds")
+        x1, y1, x2, y2 = coords
+        self.studio.input_action("tap", {"x": (x1 + x2) // 2, "y": (y1 + y2) // 2})
+
+    def click(self, *labels):
+        nodes = self.wait(
+            lambda a: (
+                a.get("enabled") == "true"
+                and (a.get("text") in labels or a.get("content-desc") in labels)
+            )
+        )
+        # Prefer a clickable accessibility node when available.
+        self.tap(next((node for node in nodes if node.attrib.get("clickable") == "true"), nodes[0]))
+
+    def edits(self, expected):
+        nodes = self.wait(lambda a: a.get("class") == "android.widget.EditText")
+        if len(nodes) != expected:
+            raise RuntimeError(f"Expected {expected} editable fields; found {len(nodes)}")
+        return nodes
+
+    def type_at(self, field, value):
+        self.tap(field)
+        if not re.fullmatch(r"[a-zA-Z0-9:/._-]+", value):
+            raise ValueError("Only synthetic safe text accepted")
+        result = self.studio.adb("shell", "input", "text", value)
+        if result.returncode:
+            raise RuntimeError("Android input failed")
+
+    def hide_keyboard(self):
+        state = self.studio.adb("shell", "dumpsys", "input_method").stdout
+        if "mInputShown=true" in state or "mIsInputViewShown=true" in state:
+            self.studio.input_action("back", {})
+
+
+def create_pat(port, access):
+    response = request(
+        port,
+        "POST",
+        "/api/users/synclab/personalAccessTokens",
+        {"personalAccessToken": {"description": "Disposable SyncLab Android trial"}},
+        access,
+    )
+    token = response.get("token")
+    if not token or not token.startswith("memos_pat_"):
+        raise RuntimeError("Personal access token setup failed")
+    return token
+
+
+def login(ui, token):
+    # Release 2.2.0's published source defines Add Memos Account, Host and Access Token.
+    options = ui.wait(
+        lambda a: (
+            a.get("text") in ("Add Memos Account", "Host") or a.get("content-desc") == "Address"
+        )
+    )
+    if any(node.attrib.get("text") == "Add Memos Account" for node in options):
+        ui.click("Add Memos Account")
+    fields = ui.edits(3)
+    ui.type_at(fields[1], "http://10.0.2.2:18777")
+    ui.hide_keyboard()
+    ui.type_at(ui.edits(3)[2], token)
+    ui.hide_keyboard()
+    ui.click("Add Account")
+    ui.wait(lambda a: a.get("text") == "New Memo" or a.get("content-desc") == "Compose", 60)
+
+
+def trial(studio, ui, port, access, mode, output):
+    note = f"SyncLab-{mode}-{secrets.token_hex(8)}"
+    before = matching(port, access, note)
+    if before:
+        raise RuntimeError("Synthetic note already existed")
+    studio.manual(
+        {
+            "upstream": port,
+            "method": "POST" if mode == "fault" else "",
+            "path": "/api/memos",
+            "occurrence": 1,
+        }
+    )
+    ui.click("New Memo", "Compose")
+    editor = ui.edits(1)[0]
+    ui.type_at(editor, note)
+    ui.hide_keyboard()
+    # One and only one Post. A later sync is not another create action.
+    ui.click("Post")
+    timeline = []
+    for _ in range(30):
+        time.sleep(2)
+        count = len(matching(port, access, note))
+        timeline.append({"elapsed_seconds": len(timeline) * 2 + 2, "persisted": count})
+    with studio.trace.lock:
+        events = list(studio.trace.events)
+        fired = studio.trace.fired
+    final = timeline[-1]["persisted"]
+    mutation_events = [
+        event for event in events if event["method"] == "POST" and event["path"] == "/api/memos"
+    ]
+    if mode == "fault" and not fired:
+        verdict = "INCONCLUSIVE"
+    elif not mutation_events:
+        verdict = "INCONCLUSIVE"
+    elif final != 1:
+        verdict = "ASSERTION_FAILED"
+    else:
+        verdict = "PASS"
+    screenshot = output / f"{mode}-after.png"
+    screenshot.write_bytes(studio.screen())
+    studio.stop_proxy()
+    return {
+        "mode": mode,
+        "single_ui_post": True,
+        "expected_persisted": 1,
+        "actual_persisted": final,
+        "fault_fired": fired,
+        "verdict": verdict,
+        "timeline": timeline,
+        "events": events,
+        "evidence": screenshot.name,
+        "note": note,
+    }
+
+
+def run(binary, apk, output, port):
+    if hashlib.sha256(apk.read_bytes()).hexdigest() != APK_SHA256:
+        raise ValueError("APK digest differs from official pinned release")
+    output.mkdir(parents=True, exist_ok=True)
+    report = {
+        "kind": "independent Android application test",
+        "app": "Moe Memos 2.2.0",
+        "server": "Memos 26.11.3",
+        "apk_sha256": APK_SHA256,
+        "trials": [],
+        "status": "INCONCLUSIVE",
+    }
+    studio = Studio()
+    stage = "server_boot"
+    with tempfile.TemporaryDirectory(prefix="synclab-memos-android-") as folder:
+        path = Path(folder)
+        config, data = path / "config", path / "data"
+        config.mkdir()
+        data.mkdir()
+        password = secrets.token_urlsafe(24)
+        (config / "bootstrap.json").write_text(
+            json.dumps(
+                {
+                    "users": [
+                        {
+                            "name": "users/synclab",
+                            "username": "synclab",
+                            "role": "ADMIN",
+                            "password": password,
+                        }
+                    ]
+                }
+            )
+        )
+        with (path / "server.log").open("w") as log:
+            server = subprocess.Popen(
+                [
+                    str(binary),
+                    "--addr",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--data",
+                    str(data),
+                    "--config-dir",
+                    str(config),
+                ],
+                stdout=log,
+                stderr=log,
+            )
+            try:
+                for _ in range(60):
+                    if server.poll() is not None:
+                        raise RuntimeError("Memos server exited")
+                    try:
+                        access = request(
+                            port,
+                            "POST",
+                            "/api/auth/signin",
+                            {"passwordCredentials": {"username": "synclab", "password": password}},
+                        )["accessToken"]
+                        break
+                    except OSError:
+                        time.sleep(0.5)
+                else:
+                    raise RuntimeError("Memos server boot timeout")
+                stage = "create_synthetic_token"
+                pat = create_pat(port, access)
+                stage = "apk_inspect"
+                with apk.open("rb") as stream:
+                    meta = store_upload(stream, apk.stat().st_size, apk.name, UPLOADS, SDK)
+                if meta["package"] != "me.mudkip.moememos" or meta["version"] != "2.2.0":
+                    raise RuntimeError("Unexpected APK package or version")
+                stage = "emulator_boot"
+                studio.start_device()
+                stage = "apk_install"
+                studio.install(meta["id"])
+                studio.manual({"upstream": port, "method": "", "path": ""})
+                ui = UI(studio)
+                stage = "app_login"
+                login(ui, pat)
+                studio.stop_proxy()
+                for mode in ("clean", "fault"):
+                    stage = mode + "_trial"
+                    report["trials"].append(trial(studio, ui, port, access, mode, output))
+                report["status"] = "COMPLETE"
+            except Exception as exc:
+                # Never capture the login screen or raw XML; it may contain a test token.
+                report["error"] = type(exc).__name__
+                report["failed_stage"] = stage
+                report["status"] = "INCONCLUSIVE"
+            finally:
+                # Write the report even if an accessibility selector or boot fails.
+                (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+                try:
+                    studio.stop()
+                finally:
+                    server.terminate()
+                    server.wait(timeout=10)
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    result = run(args.binary.resolve(), args.apk.resolve(), args.output, 5230)
+    print(json.dumps({"status": result["status"], "trials": len(result["trials"])}))
+    if result["status"] != "COMPLETE":
+        sys.exit(1)
