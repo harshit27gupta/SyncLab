@@ -108,9 +108,26 @@ class Studio:
             ):
                 raise RuntimeError("Hosted worker requires accessible Linux /dev/kvm")
             subprocess.run([str(SDK / "emulator/emulator"), "-accel-check"], check=True, timeout=10)
-        flags = ["-accel", "on", "-wipe-data"] if HOSTED else []
+        # Virtualize CPU with KVM, but do not depend on a physical host GPU.
+        flags = (
+            [
+                "-accel",
+                "on",
+                "-wipe-data",
+                "-gpu",
+                "software",
+                "-feature",
+                "-Vulkan",
+                "-memory",
+                "2048",
+                "-cores",
+                "2",
+            ]
+            if HOSTED
+            else []
+        )
         env = {**os.environ, "ANDROID_AVD_HOME": str(ROOT / "avds"), "ANDROID_HOME": str(SDK)}
-        logfile = (ROOT / "studio" / "emulator.log").open("a")
+        logfile = (ROOT / "studio" / "emulator.log").open("w" if HOSTED else "a")
         try:
             self.device = subprocess.Popen(
                 [
@@ -132,9 +149,11 @@ class Studio:
         finally:
             logfile.close()
         try:
-            for _ in range(90):
+            for _ in range(180 if HOSTED else 90):
                 if self.device.poll() is not None:
-                    raise RuntimeError("Emulator exited; see local emulator.log")
+                    raise RuntimeError(
+                        f"Emulator exited with status {self.device.returncode}; see emulator.log"
+                    )
                 if (
                     self.dedicated()
                     and self.adb("shell", "getprop", "sys.boot_completed").stdout.strip() == "1"

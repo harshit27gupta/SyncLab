@@ -7,6 +7,7 @@ trial and polls independent server state. No scripted create/retry requests.
 import argparse
 import hashlib
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -122,6 +124,33 @@ def login(ui, token):
     ui.wait(lambda a: a.get("text") == "New Memo" or a.get("content-desc") == "Compose", 60)
 
 
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def evaluate_trial(mode, fault_fired, events, persisted, note_visible):
+    """Evaluate only observed evidence; missing fault/UI coverage is inconclusive."""
+    mutations = [
+        event
+        for event in events
+        if event["method"] == "POST"
+        and event["path"] == "/api/memos"
+        and 200 <= event["upstream_status"] < 300
+    ]
+    if mode == "fault" and not fault_fired:
+        return "INCONCLUSIVE", "The requested lost-response fault did not fire."
+    if not mutations:
+        return "INCONCLUSIVE", "No successful note-creation mutation was observed."
+    if persisted != 1:
+        return "ASSERTION_FAILED", "The independent backend count differs from one note."
+    if not note_visible:
+        return (
+            "INCONCLUSIVE",
+            "Backend count is correct, but the note was not visible in sampled UI.",
+        )
+    return "PASS", "One note visible on Android and exactly one persisted note at observation end."
+
+
 def trial(studio, ui, port, access, mode, output):
     note = f"SyncLab-{mode}-{secrets.token_hex(8)}"
     before = matching(port, access, note)
@@ -141,39 +170,63 @@ def trial(studio, ui, port, access, mode, output):
     ui.hide_keyboard()
     # One and only one Post. A later sync is not another create action.
     ui.click("Post")
+    started = time.monotonic()
     timeline = []
     for _ in range(30):
         time.sleep(2)
-        count = len(matching(port, access, note))
-        timeline.append({"elapsed_seconds": len(timeline) * 2 + 2, "persisted": count})
+        ids = matching(port, access, note)
+        timeline.append(
+            {
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "persisted": len(ids),
+                "distinct_record_ids": ids,
+            }
+        )
     with studio.trace.lock:
         events = list(studio.trace.events)
         fired = studio.trace.fired
     final = timeline[-1]["persisted"]
-    mutation_events = [
-        event for event in events if event["method"] == "POST" and event["path"] == "/api/memos"
-    ]
-    if mode == "fault" and not fired:
-        verdict = "INCONCLUSIVE"
-    elif not mutation_events:
-        verdict = "INCONCLUSIVE"
-    elif final != 1:
-        verdict = "ASSERTION_FAILED"
-    else:
-        verdict = "PASS"
+    studio.foreground()
+    try:
+        nodes = ui.hierarchy()
+        note_visible = any(note in (node.attrib.get("text") or "") for node in nodes)
+        sync_warning_visible = any(
+            node.attrib.get("text") in ("Memo not synced", "Sync Failed", "Unsynced changes")
+            or node.attrib.get("content-desc")
+            in ("Memo not synced", "Sync Failed", "Unsynced changes")
+            for node in nodes
+        )
+    except (ET.ParseError, RuntimeError):
+        note_visible = None
+        sync_warning_visible = None
+    verdict, reason = evaluate_trial(mode, fired, events, final, note_visible)
     screenshot = output / f"{mode}-after.png"
     screenshot.write_bytes(studio.screen())
     studio.stop_proxy()
     return {
         "mode": mode,
         "single_ui_post": True,
+        "before_persisted": len(before),
         "expected_persisted": 1,
         "actual_persisted": final,
         "fault_fired": fired,
+        "fault_spec": {"method": "POST", "path": "/api/memos", "occurrence": 1}
+        if mode == "fault"
+        else None,
+        "observation_seconds": timeline[-1]["elapsed_seconds"],
+        "ui_actions": ["open new memo", "enter synthetic note", "tap Post once"],
         "verdict": verdict,
+        "reason": reason,
+        "ui_observations": {
+            "app_foreground": True,
+            "note_text_visible": note_visible,
+            "sync_warning_visible": sync_warning_visible,
+        },
+        "verdict_scope": "One observed note creation and backend consistency over the sampled window.",
         "timeline": timeline,
         "events": events,
         "evidence": screenshot.name,
+        "evidence_sha256": hashlib.sha256(screenshot.read_bytes()).hexdigest(),
         "note": note,
     }
 
@@ -183,11 +236,19 @@ def run(binary, apk, output, port):
         raise ValueError("APK digest differs from official pinned release")
     output.mkdir(parents=True, exist_ok=True)
     report = {
+        "schema_version": "1.1",
+        "started_at": utc_now(),
+        "runner": {
+            "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+            "commit": os.environ.get("GITHUB_SHA"),
+            "emulator_managed_by_synclab": True,
+        },
         "kind": "independent Android application test",
         "app": "Moe Memos 2.2.0",
         "server": "Memos 26.11.3",
         "apk_sha256": APK_SHA256,
         "trials": [],
+        "coverage": {"planned": ["clean", "fault"], "completed": [], "ui_trials": 0},
         "status": "INCONCLUSIVE",
     }
     studio = Studio()
@@ -263,13 +324,27 @@ def run(binary, apk, output, port):
                 for mode in ("clean", "fault"):
                     stage = mode + "_trial"
                     report["trials"].append(trial(studio, ui, port, access, mode, output))
-                report["status"] = "COMPLETE"
+                    report["coverage"]["completed"].append(mode)
+                    report["coverage"]["ui_trials"] += 1
+                    if mode == "clean" and report["trials"][-1]["verdict"] != "PASS":
+                        report["status"] = "INCONCLUSIVE"
+                        break
+                else:
+                    report["status"] = "COMPLETE"
             except Exception as exc:
                 # Never capture the login screen or raw XML; it may contain a test token.
                 report["error"] = type(exc).__name__
                 report["failed_stage"] = stage
+                if stage == "emulator_boot":
+                    # Only a pre-login emulator boot log can be included safely.
+                    report["diagnostic"] = str(exc)[:500]
+                    boot_log = ROOT / "studio" / "emulator.log"
+                    if boot_log.exists():
+                        tail = boot_log.read_text(errors="replace").splitlines()[-100:]
+                        report["emulator_boot_log_tail"] = "\n".join(tail)[-16000:]
                 report["status"] = "INCONCLUSIVE"
             finally:
+                report["finished_at"] = utc_now()
                 # Write the report even if an accessibility selector or boot fails.
                 (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
                 try:
