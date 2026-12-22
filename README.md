@@ -98,7 +98,7 @@ python3 -m unittest discover -s independent -p 'test_*.py' -v
 python3 -m unittest discover -s studio -p 'test_*.py' -v
 ```
 
-The local Android acceptance harness has two debug builds and independently reads the server's persisted synthetic state. 55 original Android acceptance trials plus 25 exploration and 8 regression trials matched the defined expectations (88 controlled fixture trials total); the isolated independent-app experiment was separate. The [CI workflow example](docs/ci-workflow.example.yml) can be activated separately; real Android tests require a local SDK and emulator and are not represented as cloud CI results.
+The local Android acceptance harness has two debug builds and independently reads the server's persisted synthetic state. 55 original Android acceptance trials plus 25 exploration and 8 regression trials matched the defined expectations (88 controlled fixture trials total); the isolated independent-app experiment was separate. The [CI workflow example](docs/ci-workflow.example.yml) can be activated separately; real Android tests require a local SDK and emulator and are not represented as cloud CI results. See [validation and reproduction](docs/validation.md) for the Studio upload → record → replay → oracle workflow.
 
 ## Scope and limitations
 
