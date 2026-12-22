@@ -15,9 +15,27 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chown "$(id -u):$(id -g)" /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Bootstrap pinned Android SDK command-line tools
+        run: |
+          SDK="$RUNNER_TEMP/synclab-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl --fail --location --retry 2 "https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip" -o "$RUNNER_TEMP/android-cli.zip"
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/android-cli.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
       - name: Install Android API 30 packages
         run: |
-          sdkmanager "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-30;google_apis;x86_64"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-30;google_apis;x86_64"
           "$ANDROID_HOME/emulator/emulator" -accel-check
           ./scripts/setup-avd.sh
       - name: Download pinned upstream test releases
