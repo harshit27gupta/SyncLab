@@ -50,6 +50,9 @@ Chromium binary):
 python3 frontend/test/browser_smoke.py
 ```
 
+Set `SYNCLAB_CHROMIUM` to an existing compatible Chromium executable if a separate
+local test installation is used.
+
 The integration test exercises the actual Studio HTTP handler with temporary
 synthetic report data. It checks that the compiled UI loads, engine controls
 reflect device state, and selecting previous evidence never displays the live

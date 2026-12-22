@@ -6,6 +6,7 @@ The test uses temporary synthetic report JSON only, never a running emulator.
 
 import http.server
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -53,7 +54,9 @@ def run():
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(args=["--no-sandbox"])
+                browser = playwright.chromium.launch(
+                    executable_path=os.environ.get("SYNCLAB_CHROMIUM"), args=["--no-sandbox"]
+                )
                 page = browser.new_page(viewport={"width": 1440, "height": 1100})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
