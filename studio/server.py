@@ -256,6 +256,7 @@ class Studio:
             raise RuntimeError(
                 "Uploaded app is not in the foreground; restore the app before continuing"
             )
+        return True
 
     def input_action(self, action, args, record=True):
         if record and self.recorder:

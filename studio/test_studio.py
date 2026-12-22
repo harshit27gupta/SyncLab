@@ -41,6 +41,20 @@ class StudioTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_foreground_is_measured_from_resumed_activity(self):
+        from unittest.mock import Mock
+
+        studio = Studio()
+        studio.active_app = {"package": "me.mudkip.moememos"}
+        studio.check = Mock()
+        studio.owns = Mock(return_value=True)
+        studio.adb = Mock()
+        studio.adb.return_value.stdout = "topResumedActivity: me.mudkip.moememos/.MainActivity"
+        self.assertIs(studio.foreground(), True)
+        studio.adb.return_value.stdout = "topResumedActivity: other.app/.Activity"
+        with self.assertRaises(RuntimeError):
+            studio.foreground()
+
     def test_one_shot_fault(self):
         t = Trace("POST", "/orders", 1)
         self.assertFalse(t.completed("GET", "/orders", 200, "a"))

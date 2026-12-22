@@ -31,6 +31,25 @@ APK_SHA256 = "4e260f299c791548256b3ad9cc6631d9c7dea6c0b6b6ad388e6bb16f27d8ac24"
 class UI:
     def __init__(self, studio):
         self.studio = studio
+        self.actions = []
+        self.action_start = time.monotonic()
+
+    def begin_trial(self):
+        self.actions.clear()
+        self.action_start = time.monotonic()
+
+    def record_action(self, action, label=None):
+        event = {
+            "action": action,
+            "elapsed_ms": round((time.monotonic() - self.action_start) * 1000, 3),
+        }
+        if label is not None:
+            event["label"] = label
+        self.actions.append(event)
+
+    @property
+    def post_taps(self):
+        return sum(e["action"] == "tap" and e.get("label") == "Post" for e in self.actions)
 
     def hierarchy(self):
         self.studio.check()
@@ -56,12 +75,13 @@ class UI:
             time.sleep(1)
         raise RuntimeError("Expected UI control not found")
 
-    def tap(self, node):
+    def tap(self, node, label=None):
         coords = [int(value) for value in re.findall(r"\d+", node.attrib["bounds"])]
         if len(coords) != 4:
             raise ValueError("Invalid UI bounds")
         x1, y1, x2, y2 = coords
         self.studio.input_action("tap", {"x": (x1 + x2) // 2, "y": (y1 + y2) // 2})
+        self.record_action("tap", label)
 
     def click(self, *labels):
         nodes = self.wait(
@@ -71,7 +91,13 @@ class UI:
             )
         )
         # Prefer a clickable accessibility node when available.
-        self.tap(next((node for node in nodes if node.attrib.get("clickable") == "true"), nodes[0]))
+        node = next((node for node in nodes if node.attrib.get("clickable") == "true"), nodes[0])
+        label = next(
+            label
+            for label in labels
+            if label in (node.attrib.get("text"), node.attrib.get("content-desc"))
+        )
+        self.tap(node, label)
 
     def edits(self, expected):
         nodes = self.wait(lambda a: a.get("class") == "android.widget.EditText")
@@ -80,17 +106,19 @@ class UI:
         return nodes
 
     def type_at(self, field, value):
-        self.tap(field)
+        self.tap(field, "editable field")
         if not re.fullmatch(r"[a-zA-Z0-9:/._-]+", value):
             raise ValueError("Only synthetic safe text accepted")
         result = self.studio.adb("shell", "input", "text", value)
         if result.returncode:
             raise RuntimeError("Android input failed")
+        self.record_action("type_text")  # Never log the value; login also uses this helper.
 
     def hide_keyboard(self):
         state = self.studio.adb("shell", "dumpsys", "input_method").stdout
         if "mInputShown=true" in state or "mIsInputViewShown=true" in state:
             self.studio.input_action("back", {})
+            self.record_action("back", "dismiss keyboard")
 
 
 def create_pat(port, access):
@@ -153,6 +181,7 @@ def evaluate_trial(mode, fault_fired, events, persisted, note_visible):
 
 
 def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive=False):
+    ui.begin_trial()
     note = f"SyncLab-{mode}-{secrets.token_hex(8)}"
     before = matching(port, access, note)
     if before:
@@ -202,12 +231,19 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive
         note_visible = None
         sync_warning_visible = None
     verdict, reason = evaluate_trial(mode, fired, events, final, note_visible)
+    # Check the actual resumed package immediately before saving the screenshot.
+    app_foreground = studio.foreground()
+    actions = list(ui.actions)
+    post_taps = ui.post_taps
+    if post_taps != 1:
+        verdict, reason = "INCONCLUSIVE", "Exactly one successful Post input was not recorded."
     screenshot = output / f"{mode}-after.png"
     screenshot.write_bytes(studio.screen())
     studio.stop_proxy()
     return {
         "mode": mode,
-        "single_ui_post": True,
+        "single_ui_post": post_taps == 1,
+        "ui_post_taps": post_taps,
         "connection_policy": "keep_alive" if keep_alive else "close",
         "connection_observations": {
             "downstream_reused_requests": sum(
@@ -231,11 +267,11 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive
         if mode == "fault"
         else None,
         "observation_seconds": timeline[-1]["elapsed_seconds"],
-        "ui_actions": ["open new memo", "enter synthetic note", "tap Post once"],
+        "ui_actions": actions,
         "verdict": verdict,
         "reason": reason,
         "ui_observations": {
-            "app_foreground": True,
+            "app_foreground": app_foreground,
             "note_text_visible": note_visible,
             "sync_warning_visible": sync_warning_visible,
         },
@@ -280,7 +316,7 @@ def run(
         raise ValueError("APK digest differs from official pinned release")
     output.mkdir(parents=True, exist_ok=True)
     report = {
-        "schema_version": "1.3",
+        "schema_version": "1.4",
         "started_at": utc_now(),
         "runner": {
             "github_run_id": os.environ.get("GITHUB_RUN_ID"),
@@ -385,6 +421,9 @@ def run(
                             "verdict": "INCONCLUSIVE",
                             "error": type(exc).__name__,
                             "reason": "Trial did not complete; further trials stopped",
+                            "ui_actions": list(ui.actions),
+                            "ui_post_taps": ui.post_taps,
+                            "single_ui_post": ui.post_taps == 1,
                         }
                         report["trials"].append(
                             persist_trial(output, index, mode, {**result, "source_commit": commit})

@@ -143,6 +143,23 @@ def validate(source, required=10):
             or individual.get("single_ui_post") is not True
         ):
             raise ValueError("Invalid trial evidence")
+        if report.get("schema_version") == "1.4":
+            actions = individual.get("ui_actions")
+            commit = report.get("runner", {}).get("commit", "")
+            if (
+                not isinstance(actions, list)
+                or not all(isinstance(event, dict) for event in actions)
+                or sum(
+                    event.get("action") == "tap" and event.get("label") == "Post"
+                    for event in actions
+                )
+                != 1
+                or individual.get("ui_post_taps") != 1
+                or individual.get("ui_observations", {}).get("app_foreground") is not True
+                or not re.fullmatch(r"[0-9a-f]{40}", commit)
+                or individual.get("source_commit") != commit
+            ):
+                raise ValueError("Measured UI or source provenance evidence is missing")
         if not re.fullmatch(rf"SyncLab-{mode}-[0-9a-f]{{16}}", individual.get("note", "")):
             raise ValueError("Only synthetic test note markers can be published")
         if individual.get("ui_observations", {}).get("note_text_visible") is not True:

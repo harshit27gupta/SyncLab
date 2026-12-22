@@ -85,3 +85,31 @@ class EvidenceTests(unittest.TestCase):
             (root / "01-clean/report.json").write_text('{"token":"memos_pat_' + "A" * 32 + '"}')
             with self.assertRaises(ValueError):
                 validate(root)
+
+    def test_measured_action_provenance_required_for_new_schema(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            report = self.fixture(root)
+            report["schema_version"] = "1.4"
+            commit = "a" * 40
+            report["runner"] = {"commit": commit}
+            for row in report["trials"]:
+                row.update(
+                    source_commit=commit,
+                    ui_actions=[{"action": "tap", "label": "Post", "elapsed_ms": 1}],
+                    ui_post_taps=1,
+                )
+                row["ui_observations"]["app_foreground"] = True
+                (root / row["report_path"]).write_text(
+                    json.dumps({k: v for k, v in row.items() if k != "report_path"})
+                )
+            (root / "report.json").write_text(json.dumps(report))
+            self.assertEqual(len(validate(root)), 41)
+            row = report["trials"][0]
+            row["ui_actions"].append({"action": "tap", "label": "Post", "elapsed_ms": 2})
+            (root / row["report_path"]).write_text(
+                json.dumps({k: v for k, v in row.items() if k != "report_path"})
+            )
+            (root / "report.json").write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Measured UI"):
+                validate(root)
