@@ -12,7 +12,7 @@ One synthetic note creation via the Android UI against Memos 26.11.3, with a 20-
 | Local, keep-alive enabled | — | 0/10 | 10/10 | [10 fault trials](docs/evidence/moememos-2.2.0-keepalive/) |
 | GitHub Actions Linux KVM, run #5 | 10/10 | 0/10 | 10/10 | [20 trials](docs/evidence/memos-hosted-run-51150759130/) · [Actions summary](https://github.com/harshit27gupta/SyncLab/actions/runs/51150759130) |
 
-All 50 trials completed; every fault trial persisted two notes with distinct server IDs. The keep-alive run observed a retry on a reused connection in all ten trials, but the dropped response itself was on a fresh connection. A green Actions tick means the harness completed, not that no bug was found. See [validation and evidence provenance](docs/validation.md).
+The first 50 trials completed before measured UI action logging; every fault trial persisted two notes with distinct server IDs. All three original datasets passed the strengthened evidence gate retrospectively; originals remain unchanged. The keep-alive run observed a retry on a reused connection in all ten trials, but the dropped response itself was on a fresh connection. A green Actions tick means the harness completed, not that no bug was found. See [validation and evidence provenance](docs/validation.md).
 
 <img src="docs/evidence/moememos-2.2.0/01-fault/fault-after.png" width="300" alt="Original Android screenshot of two identical synthetic notes">
 
@@ -24,6 +24,8 @@ Source analysis of the exact Moe Memos 2.2.0 release explains the observed dupli
 2. The server creates the note, but the lost response prevents successful reconciliation and assignment of its remote ID ([create response and reconciliation, lines 651–687](https://github.com/mudkipme/MoeMemosAndroid/blob/0ba03172e63571258d220a0635234f355b6bce3e/app/src/main/java/me/mudkip/moememos/data/repository/SyncingRepository.kt#L651-L687)).
 3. The next sync matches by remote ID only, so the unmatched server copy is imported ([match and import, lines 471–485](https://github.com/mudkipme/MoeMemosAndroid/blob/0ba03172e63571258d220a0635234f355b6bce3e/app/src/main/java/me/mudkip/moememos/data/repository/SyncingRepository.kt#L471-L485); [new local identifier and insert, lines 804–838](https://github.com/mudkipme/MoeMemosAndroid/blob/0ba03172e63571258d220a0635234f355b6bce3e/app/src/main/java/me/mudkip/moememos/data/repository/SyncingRepository.kt#L804-L838)).
 4. The original pending local row still has no remote ID. Sync forces another create ([pending local rows, lines 557–565](https://github.com/mudkipme/MoeMemosAndroid/blob/0ba03172e63571258d220a0635234f355b6bce3e/app/src/main/java/me/mudkip/moememos/data/repository/SyncingRepository.kt#L557-L565)), producing a second server record.
+
+The memo list calls [`loadMemos()` when composed](https://github.com/mudkipme/MoeMemosAndroid/blob/0ba03172e63571258d220a0635234f355b6bce3e/app/src/main/java/me/mudkip/moememos/ui/page/memos/MemosList.kt#L193-L195); its [default auto-sync path](https://github.com/mudkipme/MoeMemosAndroid/blob/0ba03172e63571258d220a0635234f355b6bce3e/app/src/main/java/me/mudkip/moememos/viewmodel/MemosViewModel.kt#L125-L140) calls `memoService.sync(false)` after checking compatibility. This is a source-confirmed trigger consistent with the observed GETs, not proof that this particular coroutine initiated the second sync in every trial.
 
 This mechanism is supported by the pinned upstream source and observed POST → GETs → POST trace, independent server counts and screenshots; the APK's private database was not instrumented.
 
@@ -72,6 +74,6 @@ python3 independent/memos/android_trial.py --binary /path/to/memos --apk /path/t
 - Generic journeys are coordinate-based; the developer must reset app and backend state. The Moe Memos adapter uses accessibility labels and unique synthetic markers in a fresh server per suite.
 - The oracle is a bounded state-count check, not a general semantic checker. No deep static code scan, guarantee of exhaustive coverage, or AI-selected verdicts.
 - Hosted automated Android testing is verified; interactive private-worker video performance and public multi-user deployment are not. A fault on an already-used socket is not yet tested.
-- Only validated synthetic reports/screenshots are published. Local uploads, credentials, databases, emulator state and third-party release binaries stay out of Git.
+- Only synthetic reports/screenshots are published; the first 50 were revalidated after publication with the strengthened gate. Local uploads, credentials, databases, emulator state and third-party release binaries stay out of Git.
 
 [MIT License](LICENSE)

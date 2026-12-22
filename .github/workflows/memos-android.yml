@@ -73,6 +73,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+      - name: Check out the exact tested revision for validation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: tested-source
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: synclab-memos-evidence
@@ -80,7 +86,10 @@ jobs:
       - name: Validate complete synthetic report and original screenshot hashes
         run: |
           DEST="docs/evidence/memos-hosted-run-$GITHUB_RUN_ID"
-          python3 independent/memos/actions_evidence.py publish /tmp/validated-memos-evidence --destination "$DEST"
+          test "$(git -C tested-source rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tested-source/independent/memos/actions_evidence.py publish /tmp/validated-memos-evidence \
+            --destination "$DEST" --suite paired --required 10 \
+            --expected-run-id "$GITHUB_RUN_ID" --expected-commit "$GITHUB_SHA"
           git add -f "$DEST"
           git diff --cached --stat
       - name: Commit only validated evidence to public repository

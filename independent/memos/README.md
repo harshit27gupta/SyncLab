@@ -14,7 +14,7 @@ Pinned app: [Moe Memos Android 2.2.0](https://github.com/mudkipme/MoeMemosAndroi
 | Local, keep-alive | Not run | 10 ASSERTION_FAILED | [10 trials](../../docs/evidence/moememos-2.2.0-keepalive/) |
 | Linux KVM Actions #5 | 10 PASS | 10 ASSERTION_FAILED | [20 trials](../../docs/evidence/memos-hosted-run-51150759130/) |
 
-All fault failures were duplicate note persistence. See [the root-cause analysis](../../README.md#why-it-happens) and [validation/provenance](../../docs/validation.md) for limitations.
+All first 50 trials predate measured UI actions. The strengthened gate was run retrospectively against these three original datasets, including the explicit fault-only suite; all passed. All fault failures were duplicate note persistence. See [the root-cause analysis](../../README.md#why-it-happens) and [validation/provenance](../../docs/validation.md) for limitations.
 
 ## Reproduce
 

@@ -1,13 +1,22 @@
 name: Python engine tests
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: pip install -r requirements-hosted.txt -r requirements-dev.txt
+      - run: ruff check
+      - run: ruff format --check
       - run: python -m unittest -v test_explorer
       - run: python -m unittest discover -s independent -p 'test_*.py' -v
+      - run: python -m unittest discover -s independent/memos -p 'test_*.py' -v
       - run: python -m unittest discover -s studio -p 'test_*.py' -v
