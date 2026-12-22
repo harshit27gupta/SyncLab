@@ -40,6 +40,11 @@ class Trace:
         self.lock = threading.Lock()
         self.start = time.monotonic_ns()
         self.connection_count = 0
+        self.unresolved_requests = 0
+
+    def unresolved(self):
+        with self.lock:
+            self.unresolved_requests += 1
 
     def next_connection(self):
         with self.lock:
@@ -87,6 +92,9 @@ class LocalProxyServer(http.server.ThreadingHTTPServer):
     def __init__(self, address, handler):
         self.clients = set()
         self.clients_lock = threading.Lock()
+        self.inflight = 0
+        self.draining = False
+        self.drain_condition = threading.Condition()
         super().__init__(address, handler)
 
     def process_request(self, request, client_address):
@@ -98,6 +106,27 @@ class LocalProxyServer(http.server.ThreadingHTTPServer):
         with self.clients_lock:
             self.clients.discard(request)
         super().shutdown_request(request)
+
+    def begin_request(self):
+        with self.drain_condition:
+            if self.draining:
+                return False
+            self.inflight += 1
+            return True
+
+    def end_request(self):
+        with self.drain_condition:
+            self.inflight -= 1
+            self.drain_condition.notify_all()
+
+    def drain(self, timeout=35):
+        """Refuse new forwarding, stop accepting sockets, and wait for in-flight requests."""
+        with self.drain_condition:
+            self.draining = True
+            self.drain_condition.notify_all()
+        self.shutdown()
+        with self.drain_condition:
+            return self.drain_condition.wait_for(lambda: self.inflight == 0, timeout=timeout)
 
     def server_close(self):
         with self.clients_lock:
@@ -131,6 +160,15 @@ def make_proxy(upstream_port, trace, port=0, keep_alive=False):
             pass
 
         def forward(self):
+            if not self.server.begin_request():
+                self.close_connection = True
+                return
+            try:
+                self.forward_request()
+            finally:
+                self.server.end_request()
+
+        def forward_request(self):
             self.close_connection = self.close_connection or not keep_alive
             self.request_index += 1
             target = urlsplit(self.path)
@@ -162,6 +200,7 @@ def make_proxy(upstream_port, trace, port=0, keep_alive=False):
                 if keep_alive:
                     self.upstream = conn
             reused_upstream = conn.sock is not None
+            recorded = False
             try:
                 conn.putrequest(self.command, self.path, skip_accept_encoding=True)
                 for k, v in header_pairs(self.headers):
@@ -185,6 +224,7 @@ def make_proxy(upstream_port, trace, port=0, keep_alive=False):
                     if keep_alive
                     else None,
                 )
+                recorded = True
                 if drop:
                     self.close_connection = True
                     # Upstream response has already been fully read, and no bytes have
@@ -203,6 +243,8 @@ def make_proxy(upstream_port, trace, port=0, keep_alive=False):
                 if self.command != "HEAD":
                     self.wfile.write(payload)
             except (OSError, http.client.HTTPException, ValueError):
+                if not recorded:
+                    trace.unresolved()
                 self.close_connection = True
                 try:
                     self.send_error(502, "Loopback upstream unavailable")

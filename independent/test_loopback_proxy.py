@@ -112,6 +112,54 @@ class TestProxy(unittest.TestCase):
         self.assertEqual(fault["action"], "withheld_2xx")
         self.assertEqual(retry["action"], "forwarded")
 
+    def test_drain_waits_for_admitted_post_and_refuses_new_requests(self):
+        from unittest.mock import patch
+
+        entered, release, drained = threading.Event(), threading.Event(), threading.Event()
+        original = Backend.do_POST
+
+        def slow(handler):
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("test timed out")
+            original(handler)
+
+        result = []
+        path = "/api/objects/shopping_list"
+
+        def request():
+            try:
+                self.request("POST", path, '{"amount":1}')
+            except http.client.RemoteDisconnected:
+                pass
+
+        def drain():
+            result.append(self.proxy.drain(timeout=5))
+            drained.set()
+
+        with patch.object(Backend, "do_POST", slow):
+            thread = threading.Thread(target=request, daemon=True)
+            thread.start()
+            self.assertTrue(entered.wait(2))
+            draining = threading.Thread(target=drain, daemon=True)
+            draining.start()
+            try:
+                with self.proxy.drain_condition:
+                    self.assertTrue(
+                        self.proxy.drain_condition.wait_for(lambda: self.proxy.draining, timeout=2)
+                    )
+                self.assertFalse(self.proxy.begin_request())
+                self.assertFalse(drained.is_set())
+                self.assertEqual(Backend.amount, 0)
+            finally:
+                release.set()
+            self.assertTrue(drained.wait(5))
+            thread.join(5)
+            draining.join(5)
+        self.assertEqual(result, [True])
+        self.assertEqual(Backend.amount, 1)
+        self.assertEqual(len(self.trace.events), 1)
+
     def test_absolute_uri_rejected(self):
         self.assertEqual(self.request("GET", "http://example.com/")[0], 400)
         self.assertFalse(self.trace.events)

@@ -113,7 +113,7 @@ def validate_png(data):
         raise ValueError("Incomplete PNG")
 
 
-KNOWN_SCHEMAS = {"1.2", "1.3", "1.4"}
+KNOWN_SCHEMAS = {"1.2", "1.3", "1.4", "1.5"}
 SUITES = {("clean", "fault"), ("fault",)}
 
 
@@ -121,7 +121,7 @@ def finite_number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def derive_verdict(trial, requested_seconds):
+def derive_verdict(trial, requested_seconds, version="1.4"):
     """Recompute from the recorded independent state and fault trace, not the label."""
     events = trial.get("events")
     timeline = trial.get("timeline")
@@ -155,6 +155,9 @@ def derive_verdict(trial, requested_seconds):
         for e in events
         if e["method"] == "POST" and e["path"] == "/api/memos" and 200 <= e["upstream_status"] < 300
     ]
+    creates = [e for e in events if e["method"] == "POST" and e["path"] == "/api/memos"]
+    if len({e["request_sha256"] for e in creates}) > 1:
+        raise ValueError("Create POST body hashes differ")
     withheld = [e for e in events if e["action"] == "withheld_2xx"]
     fired = trial.get("fault_fired")
     if type(fired) is not bool:
@@ -190,6 +193,8 @@ def derive_verdict(trial, requested_seconds):
             or elapsed <= previous_seconds
         ):
             raise ValueError("Missing or inconsistent independent server IDs/count")
+        if len(ids) > len(mutations):
+            raise ValueError("More persisted notes than successful create POSTs")
         previous_seconds = elapsed
     final = len(timeline[-1]["distinct_record_ids"])
     if type(trial.get("actual_persisted")) is not int or trial["actual_persisted"] != final:
@@ -200,6 +205,44 @@ def derive_verdict(trial, requested_seconds):
         or previous_seconds < requested_seconds
     ):
         raise ValueError("Incomplete observation window")
+    if version == "1.5":
+        expected_samples = (requested_seconds + 1) // 2 + 1
+        if (
+            trial.get("observation_complete") is not True
+            or trial.get("proxy_drained") is not True
+            or type(trial.get("unresolved_requests")) is not int
+            or trial["unresolved_requests"] != 0
+            or trial.get("clock_origin") != "proxy_trace_monotonic"
+            or not isinstance(trial.get("errors"), list)
+            or len(timeline) != expected_samples
+            or any(sample.get("sample_kind") != "interval" for sample in timeline[:-1])
+            or timeline[-1].get("sample_kind") != "final_after_drain"
+        ):
+            raise ValueError("Incomplete observation, drain, or unexpected server sample count")
+        stamps = [sample.get("elapsed_ms") for sample in timeline]
+        if (
+            any(not finite_number(stamp) or stamp < 0 for stamp in stamps)
+            or stamps != sorted(stamps)
+            or stamps[-1] < previous_ms
+        ):
+            raise ValueError(
+                "Final server sample must follow drained network events on the shared clock"
+            )
+        actions = trial.get("ui_actions")
+        if (
+            not isinstance(actions, list)
+            or not actions
+            or any(
+                not isinstance(action, dict)
+                or not finite_number(action.get("elapsed_ms"))
+                or action["elapsed_ms"] < 0
+                for action in actions
+            )
+        ):
+            raise ValueError("Missing UI timestamps on shared clock")
+        action_stamps = [action["elapsed_ms"] for action in actions]
+        if action_stamps != sorted(action_stamps) or action_stamps[-1] > stamps[-1]:
+            raise ValueError("UI actions inconsistent with shared clock")
     if not mutations:
         return "INCONCLUSIVE"
     if final != 1:
@@ -207,6 +250,8 @@ def derive_verdict(trial, requested_seconds):
     if trial.get("ui_observations", {}).get("note_text_visible") is not True:
         return "INCONCLUSIVE"
     if trial.get("ui_observations", {}).get("app_foreground") is not True:
+        return "INCONCLUSIVE"
+    if version == "1.5" and trial["errors"]:
         return "INCONCLUSIVE"
     return "PASS"
 
@@ -237,7 +282,7 @@ def validate(source, required=10, expected_modes=None, expected_run_id=None, exp
             or expected_commit is None
             or runner.get("github_run_id") != str(expected_run_id)
             or commit != expected_commit
-            or version != "1.4"
+            or version not in {"1.4", "1.5"}
         ):
             raise ValueError("Report provenance does not match workflow run and tested commit")
     planned = required * len(modes)
@@ -261,6 +306,7 @@ def validate(source, required=10, expected_modes=None, expected_run_id=None, exp
     if not isinstance(trials, list):
         raise ValueError("Missing trial reports")
     seen = set()
+    seen_ids, seen_notes, seen_hashes = set(), set(), set()
     files = [Path("report.json")]
     for trial in trials:
         mode, index = trial.get("mode"), trial.get("repeat_index")
@@ -275,14 +321,14 @@ def validate(source, required=10, expected_modes=None, expected_run_id=None, exp
         individual = read_report(source / path)
         if individual != {k: v for k, v in trial.items() if k != "report_path"}:
             raise ValueError("Aggregate and individual report disagree")
-        computed = derive_verdict(individual, requested)
+        computed = derive_verdict(individual, requested, version)
         if individual.get("verdict") != computed:
             raise ValueError("Reported verdict disagrees with recorded evidence")
         if computed == "INCONCLUSIVE" or individual.get("single_ui_post") is not True:
             raise ValueError("Inconclusive trial cannot belong to a complete suite")
         if version != "1.2" and individual.get("source_commit") != commit:
             raise ValueError("Individual source commit differs from runner")
-        if version == "1.4":
+        if version in {"1.4", "1.5"}:
             actions = individual.get("ui_actions")
             commit = report.get("runner", {}).get("commit", "")
             if (
@@ -306,6 +352,22 @@ def validate(source, required=10, expected_modes=None, expected_run_id=None, exp
             or individual.get("ui_observations", {}).get("app_foreground") is not True
         ):
             raise ValueError("Screenshot does not have verified synthetic note visibility")
+        trial_ids = {
+            record_id
+            for sample in individual["timeline"]
+            for record_id in sample["distinct_record_ids"]
+        }
+        marker = individual["note"]
+        digest = individual.get("evidence_sha256")
+        if seen_ids & trial_ids:
+            raise ValueError("Repeated server ID across trials")
+        if marker in seen_notes:
+            raise ValueError("Repeated note marker across trials")
+        if digest in seen_hashes:
+            raise ValueError("Repeated screenshot hash across trials")
+        seen_ids.update(trial_ids)
+        seen_notes.add(marker)
+        seen_hashes.add(digest)
         evidence = folder / f"{mode}-after.png"
         if individual.get("evidence") != evidence.name:
             raise ValueError("Unexpected screenshot path")

@@ -178,11 +178,18 @@ class Studio:
                 self.device.wait(timeout=10)
         self.device = None
 
-    def stop_proxy(self):
+    def stop_proxy(self, drain=False):
         if self.proxy:
-            self.proxy.shutdown()
-            self.proxy.server_close()
-            self.proxy = None
+            proxy = self.proxy
+            try:
+                if drain:
+                    if not proxy.drain():
+                        raise RuntimeError("Timed out draining in-flight proxy requests")
+                else:
+                    proxy.shutdown()
+            finally:
+                proxy.server_close()
+                self.proxy = None
         if self.lab and self.lab.poll() is None:
             self.lab.send_signal(signal.SIGINT)
             try:

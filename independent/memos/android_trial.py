@@ -32,16 +32,16 @@ class UI:
     def __init__(self, studio):
         self.studio = studio
         self.actions = []
-        self.action_start = time.monotonic()
+        self.action_start = time.monotonic_ns()
 
-    def begin_trial(self):
+    def begin_trial(self, clock_start=None):
         self.actions.clear()
-        self.action_start = time.monotonic()
+        self.action_start = clock_start if clock_start is not None else time.monotonic_ns()
 
     def record_action(self, action, label=None):
         event = {
             "action": action,
-            "elapsed_ms": round((time.monotonic() - self.action_start) * 1000, 3),
+            "elapsed_ms": round((time.monotonic_ns() - self.action_start) / 1e6, 3),
         }
         if label is not None:
             event["label"] = label
@@ -195,6 +195,10 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive
     app_foreground = False
     screenshot = None
     observation_complete = False
+    proxy_drained = False
+    unresolved_requests = 0
+    started = None
+    clock_start = None
 
     def record_error(stage, exc):
         # Never store exception text or raw XML; they may contain test credentials.
@@ -215,18 +219,22 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive
             }
         )
         proxy_started = True
+        clock_start = studio.trace.start
+        ui.begin_trial(clock_start)
         ui.click("New Memo", "Compose")
         editor = ui.edits(1)[0]
         ui.type_at(editor, note)
         ui.hide_keyboard()
         ui.click("Post")
-        started = time.monotonic()
+        started = time.monotonic_ns()
         for _ in range((observe_seconds + 1) // 2):
             time.sleep(2)
             ids = matching(port, access, note)
             timeline.append(
                 {
-                    "elapsed_seconds": round(time.monotonic() - started, 3),
+                    "elapsed_seconds": round((time.monotonic_ns() - started) / 1e9, 3),
+                    "elapsed_ms": round((time.monotonic_ns() - clock_start) / 1e6, 3),
+                    "sample_kind": "interval",
                     "persisted": len(ids),
                     "distinct_record_ids": ids,
                 }
@@ -264,15 +272,44 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive
         screenshot = candidate
     except Exception as exc:
         record_error("screenshot", exc)
+    # No more client mutations may start once drain begins. Wait for all
+    # admitted requests to finish before reading the final independent state.
+    try:
+        studio.stop_proxy(drain=True)
+        proxy_drained = proxy_started
+    except Exception as exc:
+        record_error("stop_proxy", exc)
     if proxy_started and studio.trace is not None:
         with studio.trace.lock:
             events = list(studio.trace.events)
             fired = studio.trace.fired
-    try:
-        studio.stop_proxy()
-    except Exception as exc:
-        record_error("stop_proxy", exc)
-    final = timeline[-1]["persisted"] if timeline else None
+            unresolved_requests = studio.trace.unresolved_requests
+    if unresolved_requests:
+        errors.append({"stage": "proxy_drain", "error": "UnresolvedUpstreamResponse"})
+    final_sample_collected = False
+    if proxy_drained and started is not None:
+        try:
+            ids = matching(port, access, note)
+            sampled_ns = time.monotonic_ns()
+            timeline.append(
+                {
+                    "elapsed_seconds": round((sampled_ns - started) / 1e9, 3),
+                    "elapsed_ms": round((sampled_ns - clock_start) / 1e6, 3),
+                    "sample_kind": "final_after_drain",
+                    "persisted": len(ids),
+                    "distinct_record_ids": ids,
+                }
+            )
+            final_sample_collected = True
+        except Exception as exc:
+            record_error("final_server_sample", exc)
+    observation_complete = (
+        observation_complete
+        and proxy_drained
+        and final_sample_collected
+        and not unresolved_requests
+    )
+    final = timeline[-1]["persisted"] if final_sample_collected else None
     verdict, reason = evaluate_trial(mode, fired, events, final, note_visible, app_foreground)
     actions = list(ui.actions)
     post_taps = ui.post_taps
@@ -315,6 +352,9 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive
         else None,
         "observation_seconds": timeline[-1]["elapsed_seconds"] if timeline else None,
         "observation_complete": observation_complete,
+        "proxy_drained": proxy_drained,
+        "unresolved_requests": unresolved_requests,
+        "clock_origin": "proxy_trace_monotonic",
         "errors": errors,
         "ui_actions": actions,
         "verdict": verdict,
@@ -367,7 +407,7 @@ def run(
         raise ValueError("APK digest differs from official pinned release")
     output.mkdir(parents=True, exist_ok=True)
     report = {
-        "schema_version": "1.4",
+        "schema_version": "1.5",
         "started_at": utc_now(),
         "runner": {
             "github_run_id": os.environ.get("GITHUB_RUN_ID"),
