@@ -25,6 +25,8 @@ python3 independent/memos/android_trial.py --binary /path/to/memos --apk /path/t
 
 The original local evidence is preserved byte-for-byte; its runner did not yet stamp a source commit. New reports record the tested commit, rather than retroactively assigning one to old evidence.
 
+**Separate keep-alive experiment (10 fault trials, source `721a9d7`):** 0/10 PASS, 10/10 duplicate failures, two persisted notes each. HTTP/1.1 keep-alive was enabled on both proxy legs. Each retry was the sixth request on a reused downstream connection; upstream connections were reused too. The initial dropped response occurred on a fresh socket, so this does not test dropping a response on a pre-warmed connection. [All 10 reports and original screenshots](docs/evidence/moememos-2.2.0-keepalive/).
+
 Network failures don't always mean an operation failed. A server may successfully create an order while its response is lost, causing a mobile client to retry and accidentally create a duplicate. SyncLab helps developers make that failure reproducible, inspect network evidence, and verify whether the real backend state still satisfies an invariant.
 
 SyncLab is a local Android developer tool, not a UI testing mock. Its MVP owns a dedicated Android emulator, accepts a trusted APK, records a UI journey, discovers successful mutation endpoints, injects a chosen response-loss fault, and checks a configurable backend assertion. No production credentials or data should be used.
