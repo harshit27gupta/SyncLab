@@ -8,7 +8,7 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       SYNCLAB_HOSTED: "1"
     steps:
@@ -51,12 +51,44 @@ jobs:
       - name: Run real Android test using SyncLab
         run: |
           mkdir -p /tmp/synclab-memos-evidence
-          python3 independent/memos/android_trial.py --binary /tmp/memos-fixture/memos --apk /tmp/memos-fixture/moememos-v2.2.0.apk --output /tmp/synclab-memos-evidence
+          python3 independent/memos/android_trial.py --binary /tmp/memos-fixture/memos --apk /tmp/memos-fixture/moememos-v2.2.0.apk --output /tmp/synclab-memos-evidence --repeat 10 --observe-seconds 20
+      - name: Summarize execution and actual test verdicts
+        if: always()
+        run: python3 independent/memos/actions_evidence.py summary /tmp/synclab-memos-evidence
       - name: Upload only synthetic test traces and screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: synclab-memos-evidence
           path: /tmp/synclab-memos-evidence
-          retention-days: 1
+          retention-days: 14
           if-no-files-found: warn
+
+  publish-evidence:
+    needs: android
+    if: github.repository == 'harshit27gupta/SyncLab' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'harshit27gupta'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: synclab-memos-evidence
+          path: /tmp/validated-memos-evidence
+      - name: Validate complete synthetic report and original screenshot hashes
+        run: |
+          DEST="docs/evidence/memos-hosted-run-$GITHUB_RUN_ID"
+          python3 independent/memos/actions_evidence.py publish /tmp/validated-memos-evidence --destination "$DEST"
+          git add -f "$DEST"
+          git diff --cached --stat
+      - name: Commit only validated evidence to public repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "test(evidence): record hosted Moe Memos repeat run $GITHUB_RUN_ID"
+          git push origin main
+          echo "Published validated synthetic evidence at docs/evidence/memos-hosted-run-$GITHUB_RUN_ID/." >> "$GITHUB_STEP_SUMMARY"
