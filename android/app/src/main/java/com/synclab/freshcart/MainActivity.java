@@ -21,7 +21,7 @@ import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String TAG = "SyncLabCheckout";
-    private static final String ENDPOINT = "http://10.0.2.2:8765/orders";
+    private static final String ENDPOINT = "http://10.0.2.2:" + BuildConfig.PROXY_PORT + "/orders";
     private final OkHttpClient http = new OkHttpClient.Builder()
             .retryOnConnectionFailure(false)
             .followRedirects(false)

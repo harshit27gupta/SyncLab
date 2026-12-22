@@ -81,6 +81,7 @@ class Studio:
     def install(self,ident):
         self.check()
         if not self.owns(): raise RuntimeError("Start the Studio-owned emulator first")
+        if self.recorder:raise RuntimeError("Stop recording before installing")
         meta,p=get_upload(UPLOADS,ident)
         out=self.adb("install","-r",str(p),timeout=180)
         if out.returncode or "Success" not in out.stdout:raise RuntimeError("APK install failed (check Android version, ABI and signature)")
@@ -89,6 +90,15 @@ class Studio:
             self.launch(meta["activity"])
             self.message="Installed and launched "+meta["label"]
         self.active_app={k:meta[k] for k in ("package","sha256","activity")}
+    def restart_app(self):
+        self.foreground()
+        if self.recorder:raise RuntimeError("Stop recording before restarting")
+        if self.mode:raise RuntimeError("Save/stop current proxy session before restarting")
+        if not self.active_app["activity"]:raise RuntimeError("No launch activity")
+        p=self.adb("shell","am","force-stop",self.active_app["package"])
+        if p.returncode:raise RuntimeError("App restart failed")
+        self.launch(self.active_app["activity"])
+        self.message="App restarted. Reset test backend independently if needed."
     def foreground(self):
         if not self.active_app:raise RuntimeError("Install and launch an uploaded APK first")
         self.check()
@@ -193,6 +203,7 @@ class Studio:
     def demo(self,cfg):
         mode=cfg.get("mode")
         if mode not in {"baseline","fault"}:raise ValueError("Choose clean or fault")
+        if self.recorder:raise RuntimeError("Stop recording before running demo")
         self.stop_proxy(); self.start_device(); self.check()
         try:
             # The existing upstream app and synthetic server are the only automated adapter.
@@ -330,6 +341,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             d=json.loads(self.rfile.read(n));action=urlsplit(self.path).path
             if action=="/api/device/start":ST.task("Booting dedicated emulator…",lambda:(ST.start_device(),setattr(ST,"message","Dedicated emulator ready.")))
             elif action=="/api/device/stop":ST.task("Stopping owned session…",lambda:(ST.stop(),setattr(ST,"message","Stopped.")))
+            elif action=="/api/app/restart":ST.task("Restarting uploaded app…",ST.restart_app)
             elif action=="/api/install":ST.task("Installing uploaded APK…",lambda:ST.install(d["id"]))
             elif action=="/api/upload/delete":
                 with ST.lock:

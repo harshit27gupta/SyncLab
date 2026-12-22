@@ -64,7 +64,7 @@ public final class JourneyActivity extends Activity {
             event(path, "attempt", n, key, "explicit app attempt");
             try {
                 JSONObject body = new JSONObject(); body.put("purchase_intent", runId);
-                Request req = new Request.Builder().url("http://10.0.2.2:8765"+path)
+                Request req = new Request.Builder().url("http://10.0.2.2:" + BuildConfig.PROXY_PORT + path)
                     .header("Idempotency-Key", key)
                     .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
                 try (Response response = http.newCall(req).execute()) {
