@@ -17,10 +17,10 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chown "$(id -u):$(id -g)" /dev/kvm
-          "$ANDROID_HOME/emulator/emulator" -accel-check
       - name: Install Android API 30 packages
         run: |
           sdkmanager "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-30;google_apis;x86_64"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
           ./scripts/setup-avd.sh
       - name: Download pinned upstream test releases
         run: |
