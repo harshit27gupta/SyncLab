@@ -157,7 +157,7 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def evaluate_trial(mode, fault_fired, events, persisted, note_visible):
+def evaluate_trial(mode, fault_fired, events, persisted, note_visible, app_foreground=True):
     """Evaluate only observed evidence; missing fault/UI coverage is inconclusive."""
     mutations = [
         event
@@ -170,9 +170,11 @@ def evaluate_trial(mode, fault_fired, events, persisted, note_visible):
         return "INCONCLUSIVE", "The requested lost-response fault did not fire."
     if not mutations:
         return "INCONCLUSIVE", "No successful note-creation mutation was observed."
+    if persisted is None:
+        return "INCONCLUSIVE", "No independent final server state was collected."
     if persisted != 1:
         return "ASSERTION_FAILED", "The independent backend count differs from one note."
-    if not note_visible:
+    if not app_foreground or not note_visible:
         return (
             "INCONCLUSIVE",
             "Backend count is correct, but the note was not visible in sampled UI.",
@@ -183,63 +185,108 @@ def evaluate_trial(mode, fault_fired, events, persisted, note_visible):
 def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive=False):
     ui.begin_trial()
     note = f"SyncLab-{mode}-{secrets.token_hex(8)}"
-    before = matching(port, access, note)
-    if before:
-        raise RuntimeError("Synthetic note already existed")
-    studio.manual(
-        {
-            "upstream": port,
-            "method": "POST" if mode == "fault" else "",
-            "path": "/api/memos",
-            "occurrence": 1,
-            "keep_alive": keep_alive,
-        }
-    )
-    ui.click("New Memo", "Compose")
-    editor = ui.edits(1)[0]
-    ui.type_at(editor, note)
-    ui.hide_keyboard()
-    # One and only one Post. A later sync is not another create action.
-    ui.click("Post")
-    started = time.monotonic()
+    before = None
     timeline = []
-    for _ in range((observe_seconds + 1) // 2):
-        time.sleep(2)
-        ids = matching(port, access, note)
-        timeline.append(
+    events = []
+    fired = False
+    proxy_started = False
+    errors = []
+    note_visible = sync_warning_visible = None
+    app_foreground = False
+    screenshot = None
+    observation_complete = False
+
+    def record_error(stage, exc):
+        # Never store exception text or raw XML; they may contain test credentials.
+        errors.append({"stage": stage, "error": type(exc).__name__})
+
+    try:
+        before = matching(port, access, note)
+        if before:
+            raise RuntimeError("Synthetic note already existed")
+        studio.foreground()
+        studio.manual(
             {
-                "elapsed_seconds": round(time.monotonic() - started, 3),
-                "persisted": len(ids),
-                "distinct_record_ids": ids,
+                "upstream": port,
+                "method": "POST" if mode == "fault" else "",
+                "path": "/api/memos",
+                "occurrence": 1,
+                "keep_alive": keep_alive,
             }
         )
-    with studio.trace.lock:
-        events = list(studio.trace.events)
-        fired = studio.trace.fired
-    final = timeline[-1]["persisted"]
-    studio.foreground()
+        proxy_started = True
+        ui.click("New Memo", "Compose")
+        editor = ui.edits(1)[0]
+        ui.type_at(editor, note)
+        ui.hide_keyboard()
+        ui.click("Post")
+        started = time.monotonic()
+        for _ in range((observe_seconds + 1) // 2):
+            time.sleep(2)
+            ids = matching(port, access, note)
+            timeline.append(
+                {
+                    "elapsed_seconds": round(time.monotonic() - started, 3),
+                    "persisted": len(ids),
+                    "distinct_record_ids": ids,
+                }
+            )
+        observation_complete = True
+    except Exception as exc:
+        record_error("trial_execution", exc)
+    # Foreground loss is an observation, not an exception that erases earlier data.
     try:
-        nodes = ui.hierarchy()
-        note_visible = any(note in (node.attrib.get("text") or "") for node in nodes)
-        sync_warning_visible = any(
-            node.attrib.get("text") in ("Memo not synced", "Sync Failed", "Unsynced changes")
-            or node.attrib.get("content-desc")
-            in ("Memo not synced", "Sync Failed", "Unsynced changes")
-            for node in nodes
-        )
-    except (ET.ParseError, RuntimeError):
-        note_visible = None
-        sync_warning_visible = None
-    verdict, reason = evaluate_trial(mode, fired, events, final, note_visible)
-    # Check the actual resumed package immediately before saving the screenshot.
-    app_foreground = studio.foreground()
+        app_foreground = studio.foreground() is True
+        if app_foreground:
+            nodes = ui.hierarchy()
+            note_visible = any(note in (node.attrib.get("text") or "") for node in nodes)
+            sync_warning_visible = any(
+                node.attrib.get("text") in ("Memo not synced", "Sync Failed", "Unsynced changes")
+                or node.attrib.get("content-desc")
+                in ("Memo not synced", "Sync Failed", "Unsynced changes")
+                for node in nodes
+            )
+    except Exception as exc:
+        record_error("foreground_or_hierarchy", exc)
+    try:
+        app_foreground = studio.foreground() is True
+    except Exception as exc:
+        app_foreground = False
+        note_visible = sync_warning_visible = None
+        record_error("foreground_before_screenshot", exc)
+    if not app_foreground:
+        note_visible = sync_warning_visible = None
+    try:
+        # screen() independently insists on the owned emulator. Diagnostic screenshots
+        # outside the app stay in the run artifact; the public evidence gate rejects them.
+        candidate = output / f"{mode}-after.png"
+        candidate.write_bytes(studio.screen())
+        screenshot = candidate
+    except Exception as exc:
+        record_error("screenshot", exc)
+    if proxy_started and studio.trace is not None:
+        with studio.trace.lock:
+            events = list(studio.trace.events)
+            fired = studio.trace.fired
+    try:
+        studio.stop_proxy()
+    except Exception as exc:
+        record_error("stop_proxy", exc)
+    final = timeline[-1]["persisted"] if timeline else None
+    verdict, reason = evaluate_trial(mode, fired, events, final, note_visible, app_foreground)
     actions = list(ui.actions)
     post_taps = ui.post_taps
-    if post_taps != 1:
-        verdict, reason = "INCONCLUSIVE", "Exactly one successful Post input was not recorded."
-    screenshot = output / f"{mode}-after.png"
-    screenshot.write_bytes(studio.screen())
-    studio.stop_proxy()
+    if post_taps != 1 or before != []:
+        verdict, reason = (
+            "INCONCLUSIVE",
+            "Exactly one Post and a zero-record baseline were not verified.",
+        )
+    elif not observation_complete and not (
+        verdict == "ASSERTION_FAILED" and final is not None and final > 1
+    ):
+        verdict, reason = "INCONCLUSIVE", "The requested observation window did not complete."
+    elif verdict == "PASS" and (screenshot is None or errors):
+        verdict, reason = "INCONCLUSIVE", "Required UI or capture evidence was not collected."
     return {
         "mode": mode,
         "single_ui_post": post_taps == 1,
@@ -259,14 +306,16 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive
         }
         if keep_alive
         else None,
-        "before_persisted": len(before),
+        "before_persisted": len(before) if before is not None else None,
         "expected_persisted": 1,
         "actual_persisted": final,
         "fault_fired": fired,
         "fault_spec": {"method": "POST", "path": "/api/memos", "occurrence": 1}
         if mode == "fault"
         else None,
-        "observation_seconds": timeline[-1]["elapsed_seconds"],
+        "observation_seconds": timeline[-1]["elapsed_seconds"] if timeline else None,
+        "observation_complete": observation_complete,
+        "errors": errors,
         "ui_actions": actions,
         "verdict": verdict,
         "reason": reason,
@@ -278,8 +327,10 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive
         "verdict_scope": "One observed note creation and backend consistency over the sampled window.",
         "timeline": timeline,
         "events": events,
-        "evidence": screenshot.name,
-        "evidence_sha256": hashlib.sha256(screenshot.read_bytes()).hexdigest(),
+        "evidence": screenshot.name if screenshot is not None else None,
+        "evidence_sha256": hashlib.sha256(screenshot.read_bytes()).hexdigest()
+        if screenshot is not None
+        else None,
         "note": note,
     }
 
@@ -441,7 +492,17 @@ def run(
                         f"{index:02d} {mode}: {result['verdict']} ({result['actual_persisted']} persisted)",
                         flush=True,
                     )
-                report["status"] = "COMPLETE"
+                    if (
+                        not result.get("ui_observations", {}).get("app_foreground")
+                        or result["verdict"] == "INCONCLUSIVE"
+                    ):
+                        break
+                report["status"] = (
+                    "COMPLETE"
+                    if len(report["trials"]) == len(planned)
+                    and all(t["verdict"] in ("PASS", "ASSERTION_FAILED") for t in report["trials"])
+                    else "INCONCLUSIVE"
+                )
             except Exception as exc:
                 # Never capture the login screen or raw XML; it may contain a test token.
                 report["error"] = type(exc).__name__

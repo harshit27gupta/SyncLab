@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -10,11 +11,13 @@ import struct
 import zlib
 from pathlib import Path
 
+from repeats import summarize
+
 APK_SHA = "4e260f299c791548256b3ad9cc6631d9c7dea6c0b6b6ad388e6bb16f27d8ac24"
 SENSITIVE = re.compile(
     r"memos_pat_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN.*PRIVATE KEY|"
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|UnifyApps|Snapmint",
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
     re.IGNORECASE,
 )
 VERDICTS = ("PASS", "ASSERTION_FAILED", "INCONCLUSIVE")
@@ -110,19 +113,153 @@ def validate_png(data):
         raise ValueError("Incomplete PNG")
 
 
-def validate(source, required=10):
-    """Return a manifest of exactly the synthetic public evidence files."""
+KNOWN_SCHEMAS = {"1.2", "1.3", "1.4"}
+SUITES = {("clean", "fault"), ("fault",)}
+
+
+def finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def derive_verdict(trial, requested_seconds):
+    """Recompute from the recorded independent state and fault trace, not the label."""
+    events = trial.get("events")
+    timeline = trial.get("timeline")
+    mode = trial.get("mode")
+    if not isinstance(events, list) or not events or not isinstance(timeline, list) or not timeline:
+        raise ValueError("Missing events or independent server timeline")
+    if type(trial.get("before_persisted")) is not int or trial["before_persisted"] != 0:
+        raise ValueError("Expected zero matching notes before the trial")
+    if type(trial.get("expected_persisted")) is not int or trial["expected_persisted"] != 1:
+        raise ValueError("Expected one persisted note")
+    previous_ms = -1
+    for seq, event in enumerate(events, 1):
+        if (
+            not isinstance(event, dict)
+            or type(event.get("seq")) is not int
+            or event["seq"] != seq
+            or not finite_number(event.get("elapsed_ms"))
+            or event["elapsed_ms"] < previous_ms
+            or not isinstance(event.get("method"), str)
+            or not isinstance(event.get("path"), str)
+            or type(event.get("upstream_status")) is not int
+            or not 100 <= event["upstream_status"] <= 599
+            or not isinstance(event.get("request_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", event["request_sha256"])
+            or event.get("action") not in {"forwarded", "withheld_2xx"}
+        ):
+            raise ValueError("Missing or inconsistent network event")
+        previous_ms = event["elapsed_ms"]
+    mutations = [
+        e
+        for e in events
+        if e["method"] == "POST" and e["path"] == "/api/memos" and 200 <= e["upstream_status"] < 300
+    ]
+    withheld = [e for e in events if e["action"] == "withheld_2xx"]
+    fired = trial.get("fault_fired")
+    if type(fired) is not bool:
+        raise ValueError("Missing fault-fired observation")
+    if mode == "fault":
+        if trial.get("fault_spec") != {"method": "POST", "path": "/api/memos", "occurrence": 1}:
+            raise ValueError("Unexpected fault specification")
+        if not fired or not mutations or withheld != [mutations[0]]:
+            raise ValueError("Requested fault not proven by trace")
+    elif mode == "clean":
+        if fired or withheld or trial.get("fault_spec") is not None:
+            raise ValueError("Clean trial contains a fault")
+    else:
+        raise ValueError("Unknown trial mode")
+
+    previous_seconds = -1
+    for sample in timeline:
+        if not isinstance(sample, dict):
+            raise ValueError("Invalid server sample")
+        ids = sample.get("distinct_record_ids")
+        elapsed = sample.get("elapsed_seconds")
+        if (
+            not isinstance(ids, list)
+            or any(
+                not isinstance(record_id, str)
+                or not re.fullmatch(r"memos/[A-Za-z0-9_-]+", record_id)
+                for record_id in ids
+            )
+            or len(set(ids)) != len(ids)
+            or type(sample.get("persisted")) is not int
+            or sample["persisted"] != len(ids)
+            or not finite_number(elapsed)
+            or elapsed <= previous_seconds
+        ):
+            raise ValueError("Missing or inconsistent independent server IDs/count")
+        previous_seconds = elapsed
+    final = len(timeline[-1]["distinct_record_ids"])
+    if type(trial.get("actual_persisted")) is not int or trial["actual_persisted"] != final:
+        raise ValueError("Final server IDs disagree with reported count")
+    if (
+        not finite_number(trial.get("observation_seconds"))
+        or trial["observation_seconds"] != previous_seconds
+        or previous_seconds < requested_seconds
+    ):
+        raise ValueError("Incomplete observation window")
+    if not mutations:
+        return "INCONCLUSIVE"
+    if final != 1:
+        return "ASSERTION_FAILED"
+    if trial.get("ui_observations", {}).get("note_text_visible") is not True:
+        return "INCONCLUSIVE"
+    if trial.get("ui_observations", {}).get("app_foreground") is not True:
+        return "INCONCLUSIVE"
+    return "PASS"
+
+
+def validate(source, required=10, expected_modes=None, expected_run_id=None, expected_commit=None):
+    """Return exactly the validated synthetic files, including explicit fault-only suites."""
     report = read_report(source / "report.json")
+    version = report.get("schema_version")
+    if version not in KNOWN_SCHEMAS:
+        raise ValueError("Unknown or missing report schema version")
+    raw_modes = report.get("modes", ["clean", "fault"] if version == "1.2" else None)
+    if not isinstance(raw_modes, list) or tuple(raw_modes) not in SUITES:
+        raise ValueError("Unknown or missing suite modes")
+    modes = tuple(raw_modes)
+    if expected_modes is not None and modes != tuple(expected_modes):
+        raise ValueError("Suite modes do not match requested workflow")
+    runner = report.get("runner")
+    if not isinstance(runner, dict) or runner.get("emulator_managed_by_synclab") is not True:
+        raise ValueError("Missing runner provenance")
+    commit = runner.get("commit")
+    if version != "1.2" and (
+        not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)
+    ):
+        raise ValueError("Missing source commit")
+    if expected_run_id is not None or expected_commit is not None:
+        if (
+            expected_run_id is None
+            or expected_commit is None
+            or runner.get("github_run_id") != str(expected_run_id)
+            or commit != expected_commit
+            or version != "1.4"
+        ):
+            raise ValueError("Report provenance does not match workflow run and tested commit")
+    planned = required * len(modes)
+    requested = report.get("observation_seconds_requested")
+    expected = {(index, mode) for index in range(1, required + 1) for mode in modes}
+    coverage = report.get("coverage", {})
     if (
         report.get("status") != "COMPLETE"
         or report.get("apk_sha256") != APK_SHA
         or report.get("app") != "Moe Memos 2.2.0"
         or report.get("server") != "Memos 26.11.3"
-        or report.get("coverage", {}).get("ui_trials") != required * 2
+        or report.get("repeat_count_per_mode") != required
+        or coverage.get("planned") != planned
+        or coverage.get("ui_trials") != planned
+        or sorted(coverage.get("completed", [])) != sorted(f"{i:02d}-{m}" for i, m in expected)
+        or type(requested) is not int
+        or not 10 <= requested <= 120
     ):
         raise ValueError("Expected a complete pinned Android test report")
-    trials = report["trials"]
-    expected = {(index, mode) for index in range(1, required + 1) for mode in ("clean", "fault")}
+    trials = report.get("trials")
+    if not isinstance(trials, list):
+        raise ValueError("Missing trial reports")
     seen = set()
     files = [Path("report.json")]
     for trial in trials:
@@ -138,12 +275,14 @@ def validate(source, required=10):
         individual = read_report(source / path)
         if individual != {k: v for k, v in trial.items() if k != "report_path"}:
             raise ValueError("Aggregate and individual report disagree")
-        if (
-            individual.get("verdict") not in VERDICTS
-            or individual.get("single_ui_post") is not True
-        ):
-            raise ValueError("Invalid trial evidence")
-        if report.get("schema_version") == "1.4":
+        computed = derive_verdict(individual, requested)
+        if individual.get("verdict") != computed:
+            raise ValueError("Reported verdict disagrees with recorded evidence")
+        if computed == "INCONCLUSIVE" or individual.get("single_ui_post") is not True:
+            raise ValueError("Inconclusive trial cannot belong to a complete suite")
+        if version != "1.2" and individual.get("source_commit") != commit:
+            raise ValueError("Individual source commit differs from runner")
+        if version == "1.4":
             actions = individual.get("ui_actions")
             commit = report.get("runner", {}).get("commit", "")
             if (
@@ -162,7 +301,10 @@ def validate(source, required=10):
                 raise ValueError("Measured UI or source provenance evidence is missing")
         if not re.fullmatch(rf"SyncLab-{mode}-[0-9a-f]{{16}}", individual.get("note", "")):
             raise ValueError("Only synthetic test note markers can be published")
-        if individual.get("ui_observations", {}).get("note_text_visible") is not True:
+        if (
+            individual.get("ui_observations", {}).get("note_text_visible") is not True
+            or individual.get("ui_observations", {}).get("app_foreground") is not True
+        ):
             raise ValueError("Screenshot does not have verified synthetic note visibility")
         evidence = folder / f"{mode}-after.png"
         if individual.get("evidence") != evidence.name:
@@ -178,15 +320,17 @@ def validate(source, required=10):
         validate_png(data)
         files.extend([path, evidence])
     if seen != expected or len(trials) != len(expected):
-        raise ValueError("Expected all clean and fault repetitions")
+        raise ValueError("Expected all planned repetitions")
+    if report.get("summary") != summarize(trials, required, modes):
+        raise ValueError("Aggregate summary disagrees with trial evidence")
     actual = {file.relative_to(source) for file in source.rglob("*") if file.is_file()}
     if actual != set(files):
         raise ValueError("Unexpected files in artifact; refuses to publish")
     return files
 
 
-def publish(source, destination):
-    files = validate(source)
+def publish(source, destination, **checks):
+    files = validate(source, **checks)
     if destination.exists():
         raise ValueError("Evidence destination already exists")
     destination.mkdir(parents=True)
@@ -200,10 +344,20 @@ def publish(source, destination):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["summary", "publish"])
+    parser.add_argument("action", choices=["summary", "validate", "publish"])
     parser.add_argument("source", type=Path)
     parser.add_argument("--destination", type=Path)
+    parser.add_argument("--required", type=int, default=10)
+    parser.add_argument("--suite", choices=["paired", "fault-only"])
+    parser.add_argument("--expected-run-id")
+    parser.add_argument("--expected-commit")
     args = parser.parse_args()
+    checks = dict(
+        required=args.required,
+        expected_modes={"paired": ("clean", "fault"), "fault-only": ("fault",)}.get(args.suite),
+        expected_run_id=args.expected_run_id,
+        expected_commit=args.expected_commit,
+    )
     if args.action == "summary":
         file = args.source / "report.json"
         report = read_report(file) if file.exists() else None
@@ -211,7 +365,14 @@ if __name__ == "__main__":
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
                 out.write(summary(report))
+    elif args.action == "validate":
+        files = validate(args.source, **checks)
+        report = read_report(args.source / "report.json")
+        print(
+            f"VALID: {args.source.name}, schema {report['schema_version']}, {len(report['trials'])} trials, {len(files)} files"
+        )
+        print(summary(report))
     else:
         if args.destination is None:
             parser.error("--destination required")
-        publish(args.source, args.destination)
+        publish(args.source, args.destination, **checks)
