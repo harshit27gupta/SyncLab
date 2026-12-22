@@ -6,6 +6,7 @@ LAB=ROOT/"independent"
 sys.path.insert(0,str(LAB))
 from loopback_proxy import Trace, make_proxy, MUTATIONS
 from apk_upload import store_upload, get_upload, list_uploads, delete_upload
+from journey import Recorder, load as load_journey, history as journey_history
 SDK=pathlib.Path(os.environ.get("ANDROID_HOME",str(pathlib.Path.home()/"Library/Android/sdk")))
 ADB=SDK/"platform-tools/adb"
 SERIAL="emulator-5590"
@@ -14,12 +15,14 @@ PORT=18778
 PROXY=18777
 OUTPUT=ROOT/"studio"/"runs"
 UPLOADS=ROOT/"studio"/"uploads"
+JOURNEYS=ROOT/"studio"/"journeys"
 class Studio:
     def __init__(self):
         self.lock=threading.RLock()
         self.device=None; self.lab=None; self.proxy=None; self.trace=None
         self.busy=False; self.message="Ready. Start a dedicated Android emulator."
         self.mode=None; self.report=None; self.job=None; self.oracle=None
+        self.active_app=None; self.recorder=None
         saved=sorted(OUTPUT.glob("*.json"),key=lambda p:p.stat().st_mtime,reverse=True)
         if saved:
             try:self.report=json.loads(saved[0].read_text())
@@ -53,6 +56,7 @@ class Studio:
         except Exception:
             self.stop_device();raise
     def stop_device(self):
+        self.active_app=None; self.recorder=None
         if self.device and self.device.poll() is None:
             if self.dedicated(): self.adb("emu","kill",timeout=10)
             try:self.device.wait(timeout=12)
@@ -84,6 +88,68 @@ class Studio:
         if meta["activity"]:
             self.launch(meta["activity"])
             self.message="Installed and launched "+meta["label"]
+        self.active_app={k:meta[k] for k in ("package","sha256","activity")}
+    def foreground(self):
+        if not self.active_app:raise RuntimeError("Install and launch an uploaded APK first")
+        self.check()
+        if not self.owns():raise RuntimeError("No Studio-owned emulator")
+        raw=self.adb("shell","dumpsys","activity","activities",timeout=10).stdout
+        resumed=[line for line in raw.splitlines() if ("mResumedActivity" in line or "topResumedActivity" in line)]
+        if not any(re.search(r"\b"+re.escape(self.active_app["package"])+r"/",line) for line in resumed):
+            raise RuntimeError("Uploaded app is not in the foreground; restore the app before continuing")
+    def input_action(self,action,args,record=True):
+        if record and self.recorder:self.foreground()
+        else:
+            self.check()
+            if not self.owns():raise RuntimeError("No owned emulator")
+        if action=="tap":
+            x,y=int(args["x"]),int(args["y"])
+            if not 0<=x<=4096 or not 0<=y<=4096:raise ValueError("Invalid coordinates")
+            arguments=("shell","input","tap",str(x),str(y));args={"x":x,"y":y}
+        elif action=="text":
+            value=args.get("text","")
+            if not isinstance(value,str) or not re.fullmatch(r"[a-zA-Z0-9 .,_@:-]{1,120}",value):raise ValueError("Use up to 120 simple ASCII characters")
+            arguments=("shell","input","text",value.replace(" ","%s"));args={"text":value}
+        elif action=="back":arguments=("shell","input","keyevent","KEYCODE_BACK");args={}
+        else:raise ValueError("Unsupported input")
+        if self.adb(*arguments).returncode:raise RuntimeError("Android input failed")
+        if record and self.recorder:self.recorder.add(action,args)
+    def start_recording(self):
+        self.foreground()
+        if self.recorder:raise RuntimeError("Already recording")
+        if self.mode!="manual" or not self.trace or self.trace.target[0]:raise RuntimeError("Start a clean capture (no fault) before recording")
+        with self.trace.lock:offset=len(self.trace.events)
+        self.recorder=Recorder(dict(self.active_app),offset)
+        self.message="Recording test actions. Use the device view. Do not enter credentials."
+    def end_recording(self):
+        if not self.recorder or not self.trace:raise RuntimeError("No active recording")
+        with self.trace.lock:events=list(self.trace.events)
+        d=self.recorder.save(JOURNEYS,events)
+        self.recorder=None;self.message=f"Saved {len(d['steps'])} actions and {len(d['candidates'])} mutation candidates."
+    def replay(self,cfg):
+        d=load_journey(JOURNEYS,cfg["id"])
+        if cfg.get("reset_confirmed") is not True:raise ValueError("Reset app and test backend to the recording's starting state before replay")
+        if self.active_app!=d["app"]:raise RuntimeError("Install and launch the exact recorded APK first")
+        self.foreground()
+        if self.recorder:raise RuntimeError("Stop recording before replay")
+        mode=cfg.get("mode")
+        if mode=="clean":cfg["method"]=None;cfg["path"]=None;cfg["occurrence"]=1
+        elif mode=="fault":
+            index=int(cfg["candidate"])
+            if not 0<=index<len(d["candidates"]):raise ValueError("Choose discovered fault target")
+            cfg.update(d["candidates"][index])
+        else:raise ValueError("Choose clean or fault replay")
+        self.manual(cfg)
+        try:
+            for step in d["steps"]:
+                time.sleep(step["delay"])
+                self.foreground()
+                self.input_action(step["action"],step["args"],record=False)
+            time.sleep(3)
+            self.foreground()
+            self.manual_report(extra={"journey_id":d["id"],"journey_mode":mode,"steps_executed":len(d["steps"])})
+        except Exception:
+            self.stop_proxy();raise
     def manual(self,cfg):
         self.check()
         if not self.owns():raise RuntimeError("Start the Studio-owned emulator first")
@@ -92,6 +158,7 @@ class Studio:
         method=cfg.get("method") or None; path=cfg.get("path") or None; occurrence=int(cfg.get("occurrence",1))
         if not 1<=occurrence<=100:raise ValueError("Occurrence must be 1–100")
         if method and (method not in MUTATIONS or not path or not path.startswith("/") or any(c in path for c in "?#")):raise ValueError("Choose a mutation and exact path, no query")
+        if self.recorder:raise RuntimeError("Stop recording before changing proxy")
         self.stop_proxy(); self.trace=Trace(method,path,occurrence)
         self.oracle=None
         if cfg.get("oracle_path"):
@@ -155,7 +222,8 @@ class Studio:
             (OUTPUT/(note+".json")).write_text(json.dumps(safe,indent=2))
             self.message=f"Completed: {data['verdict']}; backend stored {data['after']['count']} row(s)."
         finally:self.stop_proxy();self.stop_device()
-    def manual_report(self):
+    def manual_report(self,extra=None):
+        if self.recorder:raise RuntimeError("Stop recording and save the journey first")
         if self.mode!="manual" or not self.trace:raise RuntimeError("No manual proxy session")
         with self.trace.lock:events=list(self.trace.events);fired=self.trace.fired
         # Never pretend a retry proves duplicate durable state.
@@ -180,6 +248,7 @@ class Studio:
                     self.report["verdict"]="pass" if delta==expected else "assertion_failed"
                     self.report["reason"]="User-defined direct backend count delta compared with expected delta. One intended app action must be performed by the developer."
             except Exception: self.report["reason"]="Independent backend check failed; result is inconclusive."
+        if extra:self.report.update(extra)
         OUTPUT.mkdir(exist_ok=True);(OUTPUT/(key+".json")).write_text(json.dumps(self.report,indent=2))
         self.stop_proxy();self.message="Trace saved: "+self.report["verdict"]
     def screen(self):
@@ -200,7 +269,7 @@ class Studio:
             try:
                 r=json.loads(file.read_text());history.append({"id":r["id"],"verdict":r["verdict"],"kind":r["kind"]})
             except (OSError,ValueError,KeyError):pass
-        return {"busy":self.busy,"message":self.message,"device":bool(self.device and self.device.poll() is None),"mode":self.mode,"events":events,"report":self.report,"history":history,"uploads":list_uploads(UPLOADS)}
+        return {"busy":self.busy,"message":self.message,"device":bool(self.device and self.device.poll() is None),"mode":self.mode,"events":events,"report":self.report,"history":history,"uploads":list_uploads(UPLOADS),"active_app":self.active_app,"recording":len(self.recorder.steps) if self.recorder else None,"journeys":journey_history(JOURNEYS)}
     def task(self,name,fn):
         with self.lock:
             if self.busy:raise RuntimeError("A test or device operation is running")
@@ -217,7 +286,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def send(self,obj,code=200,mime="application/json"):
         data=obj if isinstance(obj,bytes) else json.dumps(obj).encode()
-        self.send_response(code);self.send_header("Content-Type",mime);self.send_header("Content-Length",str(len(data)));self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff");self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");self.end_headers();self.wfile.write(data)
+        self.send_response(code);self.send_header("Content-Type",mime);self.send_header("Content-Length",str(len(data)));self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff");self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'");self.end_headers();self.wfile.write(data)
     def host_ok(self):return self.headers.get("Host")==f"127.0.0.1:{PORT}"
     def do_GET(self):
         if not self.host_ok():return self.send({"error":"Invalid host"},403)
@@ -270,21 +339,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif action=="/api/manual/start":ST.task("Starting local fault proxy…",lambda:ST.manual(d))
             elif action=="/api/manual/save":ST.task("Saving trace…",ST.manual_report)
             elif action=="/api/demo":ST.task("Running real Grocy Android test…",lambda:ST.demo(d))
-            elif action=="/api/tap":
-                if ST.busy:raise RuntimeError("Device busy")
-                ST.check()
-                if not ST.owns():raise RuntimeError("No owned emulator")
-                x,y=int(d["x"]),int(d["y"])
-                if not 0<=x<=4096 or not 0<=y<=4096:raise ValueError("Invalid coordinates")
-                ST.adb("shell","input","tap",str(x),str(y))
-            elif action=="/api/text":
-                if ST.busy or not ST.owns():raise RuntimeError("Device unavailable")
-                ST.check();value=d.get("text","")
-                if not isinstance(value,str) or not re.fullmatch(r"[a-zA-Z0-9 .,_@:-]{1,120}",value):raise ValueError("Use up to 120 simple ASCII characters")
-                ST.adb("shell","input","text",value.replace(" ","%s"))
-            elif action=="/api/back":
-                if ST.busy or not ST.owns():raise RuntimeError("Device unavailable")
-                ST.check();ST.adb("shell","input","keyevent","KEYCODE_BACK")
+            elif action=="/api/record/start":
+                with ST.lock:
+                    if ST.busy:raise RuntimeError("Device busy")
+                    ST.start_recording()
+            elif action=="/api/record/save":
+                with ST.lock:
+                    if ST.busy:raise RuntimeError("Device busy")
+                    ST.end_recording()
+            elif action=="/api/replay":ST.task("Replaying recorded journey…",lambda:ST.replay(d))
+            elif action in {"/api/tap","/api/text","/api/back"}:
+                with ST.lock:
+                    if ST.busy:raise RuntimeError("Device busy")
+                    ST.input_action(action.split("/")[-1],d)
             else:return self.send({"error":"Not found"},404)
             self.send({"accepted":True},202)
         except Exception as e:self.send({"error":str(e)[:200]},400)
