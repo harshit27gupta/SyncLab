@@ -1,0 +1,6 @@
+appId: com.synclab.freshcart
+---
+- tapOn: "Place order"
+- extendedWaitUntil:
+    visible: "Order confirmed"
+    timeout: 20000

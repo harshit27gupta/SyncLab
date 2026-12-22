@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application'
+}
+android {
+    namespace 'com.synclab.freshcart'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.synclab.freshcart'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+    }
+    buildFeatures { buildConfig true }
+    flavorDimensions += 'retry'
+    productFlavors {
+        buggy {
+            dimension 'retry'
+            buildConfigField 'boolean', 'STABLE_KEY', 'false'
+        }
+        fixed {
+            dimension 'retry'
+            buildConfigField 'boolean', 'STABLE_KEY', 'true'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}
