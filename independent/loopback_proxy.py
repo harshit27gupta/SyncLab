@@ -39,8 +39,14 @@ class Trace:
         self.events = []
         self.lock = threading.Lock()
         self.start = time.monotonic_ns()
+        self.connection_count = 0
 
-    def completed(self, method, path, status, fingerprint):
+    def next_connection(self):
+        with self.lock:
+            self.connection_count += 1
+            return self.connection_count
+
+    def completed(self, method, path, status, fingerprint, connection=None):
         with self.lock:
             if (method, path) == self.target and 200 <= status < 300:
                 self.successes += 1
@@ -60,6 +66,7 @@ class Trace:
                     "upstream_status": status,
                     "request_sha256": fingerprint,
                     "action": "withheld_2xx" if drop else "forwarded",
+                    **(connection or {}),
                 }
             )
             return drop
@@ -74,15 +81,58 @@ def header_pairs(headers):
     return [(k, v) for k, v in headers.items() if k.lower() not in blocked]
 
 
-def make_proxy(upstream_port, trace, port=0):
+class LocalProxyServer(http.server.ThreadingHTTPServer):
+    """Retire active client sockets when the trial ends, including idle keep-alive sockets."""
+
+    def __init__(self, address, handler):
+        self.clients = set()
+        self.clients_lock = threading.Lock()
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        with self.clients_lock:
+            self.clients.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        with self.clients_lock:
+            self.clients.discard(request)
+        super().shutdown_request(request)
+
+    def server_close(self):
+        with self.clients_lock:
+            for client in self.clients:
+                try:
+                    client.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        super().server_close()
+
+
+def make_proxy(upstream_port, trace, port=0, keep_alive=False):
     class Proxy(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            self.connection_id = trace.next_connection()
+            self.request_index = 0
+            self.upstream = None
+            self.connection.settimeout(30)
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                if self.upstream:
+                    self.upstream.close()
 
         def log_message(self, *args):
             pass
 
         def forward(self):
-            self.close_connection = True
+            self.close_connection = self.close_connection or not keep_alive
+            self.request_index += 1
             target = urlsplit(self.path)
             if (
                 not self.path.startswith("/")
@@ -106,7 +156,12 @@ def make_proxy(upstream_port, trace, port=0):
             except ValueError:
                 self.send_error(400, "Invalid body length")
                 return
-            conn = http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=20)
+            conn = self.upstream
+            if conn is None:
+                conn = http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=20)
+                if keep_alive:
+                    self.upstream = conn
+            reused_upstream = conn.sock is not None
             try:
                 conn.putrequest(self.command, self.path, skip_accept_encoding=True)
                 for k, v in header_pairs(self.headers):
@@ -118,9 +173,20 @@ def make_proxy(upstream_port, trace, port=0):
                 if len(payload) > MAX_BYTES:
                     raise ValueError("response too large")
                 drop = trace.completed(
-                    self.command, target.path, response.status, hashlib.sha256(body).hexdigest()
+                    self.command,
+                    target.path,
+                    response.status,
+                    hashlib.sha256(body).hexdigest(),
+                    {
+                        "downstream_connection_id": self.connection_id,
+                        "downstream_request_index": self.request_index,
+                        "upstream_connection_reused": reused_upstream,
+                    }
+                    if keep_alive
+                    else None,
                 )
                 if drop:
+                    self.close_connection = True
                     # Upstream response has already been fully read, and no bytes have
                     # been written to the downstream socket.
                     try:
@@ -132,21 +198,23 @@ def make_proxy(upstream_port, trace, port=0):
                 for k, v in header_pairs(response.headers):
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(payload)))
-                self.send_header("Connection", "close")
+                self.send_header("Connection", "close" if self.close_connection else "keep-alive")
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(payload)
             except (OSError, http.client.HTTPException, ValueError):
+                self.close_connection = True
                 try:
                     self.send_error(502, "Loopback upstream unavailable")
                 except OSError:
                     pass
             finally:
-                conn.close()
+                if self.close_connection or not keep_alive:
+                    conn.close()
 
         do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = forward
 
-    return http.server.ThreadingHTTPServer(("127.0.0.1", port), Proxy)
+    return LocalProxyServer(("127.0.0.1", port), Proxy)
 
 
 if __name__ == "__main__":

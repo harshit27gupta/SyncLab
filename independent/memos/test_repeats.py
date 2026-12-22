@@ -12,6 +12,7 @@ class RepeatTests(unittest.TestCase):
         self.assertEqual(len(jobs), 20)
         self.assertEqual(jobs[:2], [(1, "clean"), (1, "fault")])
         self.assertEqual(jobs[-2:], [(10, "clean"), (10, "fault")])
+        self.assertEqual(schedule(10, ("fault",)), [(i, "fault") for i in range(1, 11)])
         with self.assertRaises(ValueError):
             schedule(0)
 

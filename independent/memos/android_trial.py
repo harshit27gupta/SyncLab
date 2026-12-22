@@ -152,7 +152,7 @@ def evaluate_trial(mode, fault_fired, events, persisted, note_visible):
     return "PASS", "One note visible on Android and exactly one persisted note at observation end."
 
 
-def trial(studio, ui, port, access, mode, output, observe_seconds=60):
+def trial(studio, ui, port, access, mode, output, observe_seconds=60, keep_alive=False):
     note = f"SyncLab-{mode}-{secrets.token_hex(8)}"
     before = matching(port, access, note)
     if before:
@@ -163,6 +163,7 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60):
             "method": "POST" if mode == "fault" else "",
             "path": "/api/memos",
             "occurrence": 1,
+            "keep_alive": keep_alive,
         }
     )
     ui.click("New Memo", "Compose")
@@ -207,6 +208,21 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60):
     return {
         "mode": mode,
         "single_ui_post": True,
+        "connection_policy": "keep_alive" if keep_alive else "close",
+        "connection_observations": {
+            "downstream_reused_requests": sum(
+                e.get("downstream_request_index", 0) > 1 for e in events
+            ),
+            "upstream_reused_requests": sum(
+                e.get("upstream_connection_reused") is True for e in events
+            ),
+            "fault_on_reused_downstream": any(
+                e.get("action") == "withheld_2xx" and e.get("downstream_request_index", 0) > 1
+                for e in events
+            ),
+        }
+        if keep_alive
+        else None,
         "before_persisted": len(before),
         "expected_persisted": 1,
         "actual_persisted": final,
@@ -232,19 +248,43 @@ def trial(studio, ui, port, access, mode, output, observe_seconds=60):
     }
 
 
-def run(binary, apk, output, port, repeats=1, observe_seconds=60):
-    planned = schedule(repeats)
+def source_commit():
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise RuntimeError("Cannot identify tested source commit")
+    if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != commit:
+        raise RuntimeError("Checked-out source differs from GITHUB_SHA")
+    dirty = subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True
+    )
+    if dirty.strip():
+        raise RuntimeError("Commit tracked source changes before running evidence tests")
+    return commit
+
+
+def run(
+    binary,
+    apk,
+    output,
+    port,
+    repeats=1,
+    observe_seconds=60,
+    modes=("clean", "fault"),
+    keep_alive=False,
+):
+    planned = schedule(repeats, modes)
+    commit = source_commit()
     if not 10 <= observe_seconds <= 120:
         raise ValueError("Observation window must be 10–120 seconds")
     if hashlib.sha256(apk.read_bytes()).hexdigest() != APK_SHA256:
         raise ValueError("APK digest differs from official pinned release")
     output.mkdir(parents=True, exist_ok=True)
     report = {
-        "schema_version": "1.2",
+        "schema_version": "1.3",
         "started_at": utc_now(),
         "runner": {
             "github_run_id": os.environ.get("GITHUB_RUN_ID"),
-            "commit": os.environ.get("GITHUB_SHA"),
+            "commit": commit,
             "emulator_managed_by_synclab": True,
         },
         "kind": "independent Android application test",
@@ -254,6 +294,8 @@ def run(binary, apk, output, port, repeats=1, observe_seconds=60):
         "trials": [],
         "coverage": {"planned": len(planned), "completed": [], "ui_trials": 0},
         "repeat_count_per_mode": repeats,
+        "connection_policy": "keep_alive" if keep_alive else "close",
+        "modes": list(modes),
         "observation_seconds_requested": observe_seconds,
         "isolation": "Fresh disposable server for the suite; unique synthetic marker and zero matching records before each trial.",
         "status": "INCONCLUSIVE",
@@ -323,7 +365,9 @@ def run(binary, apk, output, port, repeats=1, observe_seconds=60):
                 studio.start_device()
                 stage = "apk_install"
                 studio.install(meta["id"])
-                studio.manual({"upstream": port, "method": "", "path": ""})
+                studio.manual(
+                    {"upstream": port, "method": "", "path": "", "keep_alive": keep_alive}
+                )
                 ui = UI(studio)
                 stage = "app_login"
                 login(ui, pat)
@@ -333,20 +377,26 @@ def run(binary, apk, output, port, repeats=1, observe_seconds=60):
                     folder = output / f"{index:02d}-{mode}"
                     folder.mkdir(exist_ok=True)
                     try:
-                        result = trial(studio, ui, port, access, mode, folder, observe_seconds)
+                        result = trial(
+                            studio, ui, port, access, mode, folder, observe_seconds, keep_alive
+                        )
                     except Exception as exc:
                         result = {
                             "verdict": "INCONCLUSIVE",
                             "error": type(exc).__name__,
                             "reason": "Trial did not complete; further trials stopped",
                         }
-                        report["trials"].append(persist_trial(output, index, mode, result))
+                        report["trials"].append(
+                            persist_trial(output, index, mode, {**result, "source_commit": commit})
+                        )
                         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
                         raise
-                    report["trials"].append(persist_trial(output, index, mode, result))
+                    report["trials"].append(
+                        persist_trial(output, index, mode, {**result, "source_commit": commit})
+                    )
                     report["coverage"]["completed"].append(f"{index:02d}-{mode}")
                     report["coverage"]["ui_trials"] += 1
-                    report["summary"] = summarize(report["trials"], repeats)
+                    report["summary"] = summarize(report["trials"], repeats, modes)
                     (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
                     print(
                         f"{index:02d} {mode}: {result['verdict']} ({result['actual_persisted']} persisted)",
@@ -367,7 +417,7 @@ def run(binary, apk, output, port, repeats=1, observe_seconds=60):
                 report["status"] = "INCONCLUSIVE"
             finally:
                 report["finished_at"] = utc_now()
-                report["summary"] = summarize(report["trials"], repeats)
+                report["summary"] = summarize(report["trials"], repeats, modes)
                 # Write the report even if an accessibility selector or boot fails.
                 (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
                 try:
@@ -396,6 +446,12 @@ if __name__ == "__main__":
         default=60,
         help="Bounded observation per trial, 10–120 seconds",
     )
+    parser.add_argument("--fault-only", action="store_true", help="Run only fault repetitions")
+    parser.add_argument(
+        "--keep-alive",
+        action="store_true",
+        help="Permit persistent HTTP/1.1 connections and record actual reuse",
+    )
     args = parser.parse_args()
     result = run(
         args.binary.resolve(),
@@ -404,6 +460,8 @@ if __name__ == "__main__":
         5230,
         args.repeat,
         args.observe_seconds,
+        ("fault",) if args.fault_only else ("clean", "fault"),
+        args.keep_alive,
     )
     print(json.dumps({"status": result["status"], "trials": len(result["trials"])}))
     if result["status"] != "COMPLETE":

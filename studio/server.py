@@ -401,7 +401,9 @@ class Studio:
             before = self.read_oracle(config)
             self.oracle = {**config, "before": before}
 
-        self.proxy = make_proxy(upstream, self.trace, PROXY)
+        self.proxy = make_proxy(
+            upstream, self.trace, PROXY, keep_alive=cfg.get("keep_alive") is True
+        )
         threading.Thread(target=self.proxy.serve_forever, daemon=True).start()
         self.mode = "manual"
         self.report = None

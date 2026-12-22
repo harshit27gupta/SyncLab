@@ -73,6 +73,45 @@ class TestProxy(unittest.TestCase):
         self.assertFalse(self.trace.fired)
         self.assertEqual(Backend.amount, 0)
 
+    def test_keep_alive_reuses_connections_and_drops_only_fault_socket(self):
+        # Backend deliberately permits persistent HTTP/1.1 connections.
+        Backend.protocol_version = "HTTP/1.1"
+        self.addCleanup(setattr, Backend, "protocol_version", "HTTP/1.0")
+        self.trace = Trace("POST", "/api/objects/shopping_list")
+        proxy = make_proxy(self.backend.server_port, self.trace, keep_alive=True)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        conn = http.client.HTTPConnection("127.0.0.1", proxy.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        for _ in range(2):
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            self.assertEqual(response.getheader("Connection"), "keep-alive")
+            response.read()
+        conn.request(
+            "POST",
+            "/api/objects/shopping_list",
+            '{"amount":1}',
+            {"GROCY-API-KEY": "synthetic-only"},
+        )
+        with self.assertRaises(http.client.RemoteDisconnected):
+            conn.getresponse()
+        conn.request(
+            "POST",
+            "/api/objects/shopping_list",
+            '{"amount":1}',
+            {"GROCY-API-KEY": "synthetic-only"},
+        )
+        self.assertEqual(conn.getresponse().read(), b'{"amount": 2}')
+        first, second, fault, retry = self.trace.events
+        self.assertEqual(first["downstream_connection_id"], second["downstream_connection_id"])
+        self.assertEqual(fault["downstream_request_index"], 3)
+        self.assertTrue(fault["upstream_connection_reused"])
+        self.assertNotEqual(fault["downstream_connection_id"], retry["downstream_connection_id"])
+        self.assertEqual(fault["action"], "withheld_2xx")
+        self.assertEqual(retry["action"], "forwarded")
+
     def test_absolute_uri_rejected(self):
         self.assertEqual(self.request("GET", "http://example.com/")[0], 400)
         self.assertFalse(self.trace.events)

@@ -5,10 +5,12 @@ from collections import Counter
 from pathlib import Path
 
 
-def schedule(repeats):
+def schedule(repeats, modes=("clean", "fault")):
     if not isinstance(repeats, int) or not 1 <= repeats <= 20:
         raise ValueError("Repeat must be between 1 and 20")
-    return [(index, mode) for index in range(1, repeats + 1) for mode in ("clean", "fault")]
+    if not modes or len(set(modes)) != len(modes) or not set(modes) <= {"clean", "fault"}:
+        raise ValueError("Invalid trial modes")
+    return [(index, mode) for index in range(1, repeats + 1) for mode in modes]
 
 
 def persist_trial(root, index, mode, report):
@@ -20,9 +22,9 @@ def persist_trial(root, index, mode, report):
     return {**data, "report_path": str(path.relative_to(root))}
 
 
-def summarize(trials, planned):
+def summarize(trials, planned, modes=("clean", "fault")):
     result = {}
-    for mode in ("clean", "fault"):
+    for mode in modes:
         rows = [trial for trial in trials if trial.get("mode") == mode]
         verdicts = Counter(trial.get("verdict", "INCONCLUSIVE") for trial in rows)
         result[mode] = {
