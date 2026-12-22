@@ -1,0 +1,42 @@
+name: Independent Moe Memos Android test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SYNCLAB_HOSTED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify KVM and allow the runner to use the virtual device
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Install Android API 30 packages
+        run: |
+          sdkmanager "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-30;google_apis;x86_64"
+          ./scripts/setup-avd.sh
+      - name: Download pinned upstream test releases
+        run: |
+          mkdir -p /tmp/memos-fixture
+          cd /tmp/memos-fixture
+          curl --fail --location --retry 2 'https://github.com/mudkipme/MoeMemosAndroid/releases/download/2.2.0/moememos-v2.2.0.apk' -o moememos-v2.2.0.apk
+          curl --fail --location --retry 2 'https://github.com/usememos/memos/releases/download/26.11.3/memos_26.11.3_linux_amd64.tar.gz' -o memos.tar.gz
+          printf '%s\n' '4e260f299c791548256b3ad9cc6631d9c7dea6c0b6b6ad388e6bb16f27d8ac24  moememos-v2.2.0.apk' '971f68a2ecd5ab97a42d058deec8b2e91a52eb43de7d3128b16b7b04fa5b5590  memos.tar.gz' | sha256sum -c
+          tar -xzf memos.tar.gz memos
+      - name: Run real Android test using SyncLab
+        run: |
+          mkdir -p /tmp/synclab-memos-evidence
+          python3 independent/memos/android_trial.py --binary /tmp/memos-fixture/memos --apk /tmp/memos-fixture/moememos-v2.2.0.apk --output /tmp/synclab-memos-evidence
+      - name: Upload only synthetic test traces and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synclab-memos-evidence
+          path: /tmp/synclab-memos-evidence
+          retention-days: 1
+          if-no-files-found: warn
