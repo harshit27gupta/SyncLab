@@ -16,6 +16,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from frontend_assets import get_frontend_asset
+from session_queue import SessionQueue, SessionWorker
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAB = ROOT / "independent"
@@ -36,6 +37,10 @@ PROXY = 18777
 OUTPUT = ROOT / "studio" / "runs"
 UPLOADS = ROOT / "studio" / "uploads"
 JOURNEYS = ROOT / "studio" / "journeys"
+HOSTED = os.environ.get("SYNCLAB_HOSTED") == "1"
+QUEUE = None
+WORKER = None
+PREVIEW = None
 
 
 class Studio:
@@ -97,6 +102,13 @@ class Studio:
             ).stdout.splitlines()
         ):
             raise RuntimeError("Port 5590 already occupied; refusing to reuse any existing device")
+        if HOSTED:
+            if not pathlib.Path("/dev/kvm").is_char_device() or not os.access(
+                "/dev/kvm", os.R_OK | os.W_OK
+            ):
+                raise RuntimeError("Hosted worker requires accessible Linux /dev/kvm")
+            subprocess.run([str(SDK / "emulator/emulator"), "-accel-check"], check=True, timeout=10)
+        flags = ["-accel", "on", "-wipe-data"] if HOSTED else []
         env = {**os.environ, "ANDROID_AVD_HOME": str(ROOT / "avds"), "ANDROID_HOME": str(SDK)}
         logfile = (ROOT / "studio" / "emulator.log").open("a")
         try:
@@ -111,6 +123,7 @@ class Studio:
                     "-no-audio",
                     "-no-boot-anim",
                     "-no-window",
+                    *flags,
                 ],
                 env=env,
                 stdout=logfile,
@@ -575,6 +588,8 @@ class Studio:
                 pass
         return {
             "busy": self.busy,
+            "hosted": HOSTED,
+            "sessions": QUEUE.recent() if QUEUE else [],
             "message": self.message,
             "device": bool(self.device and self.device.poll() is None),
             "mode": self.mode,
@@ -627,7 +642,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'",
         )
         self.end_headers()
         self.wfile.write(data)
@@ -700,11 +715,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 finally:
                     with ST.lock:
                         ST.busy = False
-            if not 0 < n <= 8192:
+            if not 0 < n <= (65536 if action == "/api/rtc/offer" else 8192):
                 raise ValueError("Invalid request")
             d = json.loads(self.rfile.read(n))
             action = urlsplit(self.path).path
-            if action == "/api/device/start":
+            if HOSTED and action in {
+                "/api/device/start",
+                "/api/install",
+                "/api/showcase",
+                "/api/demo",
+            }:
+                raise ValueError("Hosted mode uses queued APK sessions")
+            if action == "/api/session/enqueue" and QUEUE:
+                with ST.lock:
+                    get_upload(UPLOADS, d["id"])
+                    ident = QUEUE.enqueue(d["id"])
+                return self.send({"id": ident}, 202)
+            elif action == "/api/session/cancel" and QUEUE:
+                QUEUE.cancel(d["id"])
+            elif action == "/api/rtc/offer" and PREVIEW:
+                if ST.busy:
+                    raise RuntimeError("Device busy")
+                return self.send(PREVIEW.answer(d))
+            elif action == "/api/device/start":
                 ST.task(
                     "Booting dedicated emulator…",
                     lambda: (
@@ -715,7 +748,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif action == "/api/device/stop":
                 ST.task(
                     "Stopping owned session…",
-                    lambda: (ST.stop(), setattr(ST, "message", "Stopped.")),
+                    WORKER.end
+                    if WORKER
+                    else lambda: (ST.stop(), setattr(ST, "message", "Stopped.")),
                 )
             elif action == "/api/app/restart":
                 ST.task("Restarting uploaded app…", ST.restart_app)
@@ -725,6 +760,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with ST.lock:
                     if ST.busy:
                         raise RuntimeError("Wait for current operation")
+                    if QUEUE and QUEUE.references(d["id"]):
+                        raise ValueError("APK is referenced by an active or waiting session")
                     delete_upload(UPLOADS, d["id"])
             elif action == "/api/launch":
                 ST.task(
@@ -768,6 +805,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     OUTPUT.mkdir(exist_ok=True)
+    stop_worker = threading.Event()
+    if HOSTED:
+        from rtc import Preview
+
+        QUEUE = SessionQueue(OUTPUT.parent / "sessions.sqlite")
+        WORKER = SessionWorker(ST, QUEUE)
+        PREVIEW = Preview(ST, QUEUE)
+
+        def poll_queue():
+            while not stop_worker.wait(0.5):
+                try:
+                    WORKER.tick()
+                except Exception as exc:
+                    ST.message = str(exc)[:200]
+
+        worker_thread = threading.Thread(target=poll_queue, daemon=True)
+        worker_thread.start()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     print(f"SyncLab Studio: http://127.0.0.1:{PORT}", flush=True)
@@ -776,6 +830,10 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
     finally:
+        stop_worker.set()
+        if HOSTED:
+            worker_thread.join(timeout=5)
+            PREVIEW.close()
         server.server_close()
         if ST.job and ST.job.is_alive():
             ST.job.join(timeout=180)

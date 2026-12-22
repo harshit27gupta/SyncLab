@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getScreen } from '../lib/api.js';
 import { imageCoordinates } from '../lib/workflow.js';
 import { Button, Field, Panel } from './ui.jsx';
+import WebRtcPreview from './WebRtcPreview.jsx';
 
 export default function DeviceView({ studio }) {
   const { status, disabled, act, setError } = studio;
@@ -41,27 +42,31 @@ export default function DeviceView({ studio }) {
 
   return (
     <Panel eyebrow="Live device" title="Android preview">
-      <div className="device-frame">
-        {device && image ? (
-          <img
-            src={image}
-            alt="Dedicated Android emulator. Click a point to tap it."
-            onClick={(event) => input('/api/tap', imageCoordinates(event.currentTarget, event))}
-          />
-        ) : (
-          <div className="empty">
-            <span className="phone-outline">▯</span>
-            <strong>{device ? 'Device ready to view' : 'Emulator stopped'}</strong>
-            <span>
-              {device
-                ? 'Refresh to capture the actual screen.'
-                : 'Start the dedicated emulator, then open your app.'}
-            </span>
-          </div>
-        )}
-      </div>
+      {status?.hosted && device ? (
+        <WebRtcPreview studio={studio} />
+      ) : (
+        <div className="device-frame">
+          {device && image ? (
+            <img
+              src={image}
+              alt="Dedicated Android emulator. Click a point to tap it."
+              onClick={(event) => input('/api/tap', imageCoordinates(event.currentTarget, event))}
+            />
+          ) : (
+            <div className="empty">
+              <span className="phone-outline">▯</span>
+              <strong>{device ? 'Device ready to view' : 'Emulator stopped'}</strong>
+              <span>
+                {device
+                  ? 'Refresh to capture the actual screen.'
+                  : 'Start the dedicated emulator, then open your app.'}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
       <div className="row">
-        <Button disabled={disabled || !device} onClick={refresh}>
+        <Button disabled={disabled || !device || status?.hosted} onClick={refresh}>
           Refresh screen
         </Button>
         <Button disabled={disabled || !device} onClick={() => input('/api/back', {})}>

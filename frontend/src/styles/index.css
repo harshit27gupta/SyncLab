@@ -410,7 +410,8 @@ summary {
   place-items: center;
   overflow: hidden;
 }
-.device-frame img {
+.device-frame img,
+.device-frame video {
   max-height: 460px;
   max-width: 100%;
   cursor: crosshair;

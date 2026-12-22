@@ -30,7 +30,9 @@ export default function App() {
         <div className="header-meta">
           <span className="live-dot" /> Android resilience lab
         </div>
-        <span className="local-label">Private local workspace</span>
+        <span className="local-label">
+          {status?.hosted ? 'Private hosted worker' : 'Private local workspace'}
+        </span>
       </header>
       <main className="workspace">
         <Onboarding status={status} connected={connected} />
@@ -46,10 +48,16 @@ export default function App() {
             <ProxyPanel studio={studio} config={config} setConfig={setConfig} />
           </aside>
           <div className="content">
-            <DemoPanel studio={studio} selectReport={setSelected} />
+            {!status?.hosted && <DemoPanel studio={studio} selectReport={setSelected} />}
             <div className="split">
               <DeviceView
-                key={status?.device ? (status?.active_app?.sha256 ?? 'device') : 'stopped'}
+                key={
+                  status?.hosted
+                    ? (status.sessions.find((job) => job.state === 'ready')?.id ?? 'waiting')
+                    : status?.device
+                      ? (status?.active_app?.sha256 ?? 'device')
+                      : 'stopped'
+                }
                 studio={studio}
               />
               <EvidencePanel

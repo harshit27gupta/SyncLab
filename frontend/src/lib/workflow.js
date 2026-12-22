@@ -64,20 +64,16 @@ export function replayConfig(config, journey, mode, candidate, resetConfirmed) {
 
 export function imageCoordinates(image, point) {
   const rect = image.getBoundingClientRect();
+  const width = image.videoWidth || image.naturalWidth;
+  const height = image.videoHeight || image.naturalHeight;
   return {
     x: Math.max(
       0,
-      Math.min(
-        image.naturalWidth - 1,
-        Math.round(((point.clientX - rect.left) * image.naturalWidth) / rect.width),
-      ),
+      Math.min(width - 1, Math.round(((point.clientX - rect.left) * width) / rect.width)),
     ),
     y: Math.max(
       0,
-      Math.min(
-        image.naturalHeight - 1,
-        Math.round(((point.clientY - rect.top) * image.naturalHeight) / rect.height),
-      ),
+      Math.min(height - 1, Math.round(((point.clientY - rect.top) * height) / rect.height)),
     ),
   };
 }

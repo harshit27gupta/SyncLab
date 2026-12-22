@@ -10,6 +10,13 @@ const steps = [
 
 export default function Onboarding({ status, connected }) {
   const active = stepFor(status);
+  const guide = status?.hosted
+    ? [
+        ['Upload & queue APK', 'Worker boots an isolated Android target', '#device'],
+        ['Connect WebRTC', 'Interact with your test app', '#device'],
+        ...steps.slice(2),
+      ]
+    : steps;
   return (
     <div className="workflow">
       <div className="workflow-title">
@@ -27,11 +34,13 @@ export default function Onboarding({ status, connected }) {
             ? 'Engine offline'
             : status?.busy
               ? 'Running operation'
-              : 'Local engine ready'}
+              : status?.hosted
+                ? 'Hosted worker ready'
+                : 'Local engine ready'}
         </span>
       </div>
       <ol className="steps" aria-label="Testing workflow">
-        {steps.map(([title, subtitle, href], index) => (
+        {guide.map(([title, subtitle, href], index) => (
           <li key={title} className={index === active ? 'step active' : 'step'}>
             <a href={href} aria-current={index === active ? 'step' : undefined}>
               <span className="step-number">0{index + 1}</span>

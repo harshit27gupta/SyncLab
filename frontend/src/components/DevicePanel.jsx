@@ -46,7 +46,7 @@ export default function DevicePanel({ studio }) {
       <div className="row">
         <Button
           primary
-          disabled={disabled || Boolean(status?.device)}
+          disabled={disabled || Boolean(status?.device) || status?.hosted}
           onClick={() => act('/api/device/start')}
         >
           Start emulator
@@ -122,10 +122,17 @@ export default function DevicePanel({ studio }) {
       <div className="row">
         <Button
           primary
-          disabled={disabled || !status?.device || !selected || status?.recording !== null}
-          onClick={() => act('/api/install', { id: selected.id })}
+          disabled={
+            disabled ||
+            (!status?.hosted && !status?.device) ||
+            !selected ||
+            status?.recording !== null
+          }
+          onClick={() =>
+            act(status?.hosted ? '/api/session/enqueue' : '/api/install', { id: selected.id })
+          }
         >
-          Install &amp; launch
+          {status?.hosted ? 'Queue APK session' : 'Install & launch'}
         </Button>
         <Button disabled={disabled || !selected} onClick={removeUpload}>
           Remove upload
@@ -137,6 +144,27 @@ export default function DevicePanel({ studio }) {
           Restart app
         </Button>
       </div>
+      {status?.hosted && (
+        <section aria-label="Session queue">
+          <h3>Single-worker session queue</h3>
+          <ul>
+            {(status.sessions ?? []).map((session) => (
+              <li key={session.id}>
+                {session.apk.slice(0, 8)} · {session.state}
+                {session.error && `: ${session.error}`}
+                {session.state === 'queued' && (
+                  <Button
+                    disabled={disabled}
+                    onClick={() => act('/api/session/cancel', { id: session.id })}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <Note>
         Only use a trusted, authorized test APK and local synthetic backend. SyncLab never uses
         physical or work devices.

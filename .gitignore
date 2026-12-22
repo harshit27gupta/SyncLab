@@ -40,3 +40,5 @@ local.properties
 /studio/showcase-summary.json
 /independent/notes-sync/runtime/
 /independent/notes-sync/results/
+/.hosted-venv/
+/studio/worker.lock
