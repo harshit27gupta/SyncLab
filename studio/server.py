@@ -5,13 +5,15 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 LAB=ROOT/"independent"
 sys.path.insert(0,str(LAB))
 from loopback_proxy import Trace, make_proxy, MUTATIONS
-SDK=pathlib.Path.home()/"Library/Android/sdk"
+from apk_upload import store_upload, get_upload, list_uploads, delete_upload
+SDK=pathlib.Path(os.environ.get("ANDROID_HOME",str(pathlib.Path.home()/"Library/Android/sdk")))
 ADB=SDK/"platform-tools/adb"
 SERIAL="emulator-5590"
 AVD="SyncLab_Test_API30"
 PORT=18778
 PROXY=18777
 OUTPUT=ROOT/"studio"/"runs"
+UPLOADS=ROOT/"studio"/"uploads"
 class Studio:
     def __init__(self):
         self.lock=threading.RLock()
@@ -72,13 +74,16 @@ class Studio:
         if not re.fullmatch(r"[A-Za-z][\w.]+/[A-Za-z.][\w.\$]+",component):raise ValueError("Use package/activity format")
         p=self.adb("shell","am","start","-W","-n",component)
         if p.returncode or "Error:" in p.stdout:raise RuntimeError("App activity could not start")
-    def install(self,path):
+    def install(self,ident):
         self.check()
         if not self.owns(): raise RuntimeError("Start the Studio-owned emulator first")
-        p=pathlib.Path(path).expanduser().resolve()
-        if not p.is_file() or p.suffix.lower()!=".apk":raise ValueError("Enter an existing local APK")
+        meta,p=get_upload(UPLOADS,ident)
         out=self.adb("install","-r",str(p),timeout=180)
-        if out.returncode or "Success" not in out.stdout:raise RuntimeError("APK install failed (check package/signature)")
+        if out.returncode or "Success" not in out.stdout:raise RuntimeError("APK install failed (check Android version, ABI and signature)")
+        self.message="APK installed: "+meta["package"]
+        if meta["activity"]:
+            self.launch(meta["activity"])
+            self.message="Installed and launched "+meta["label"]
     def manual(self,cfg):
         self.check()
         if not self.owns():raise RuntimeError("Start the Studio-owned emulator first")
@@ -195,7 +200,7 @@ class Studio:
             try:
                 r=json.loads(file.read_text());history.append({"id":r["id"],"verdict":r["verdict"],"kind":r["kind"]})
             except (OSError,ValueError,KeyError):pass
-        return {"busy":self.busy,"message":self.message,"device":bool(self.device and self.device.poll() is None),"mode":self.mode,"events":events,"report":self.report,"history":history}
+        return {"busy":self.busy,"message":self.message,"device":bool(self.device and self.device.poll() is None),"mode":self.mode,"events":events,"report":self.report,"history":history,"uploads":list_uploads(UPLOADS)}
     def task(self,name,fn):
         with self.lock:
             if self.busy:raise RuntimeError("A test or device operation is running")
@@ -238,11 +243,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.host_ok() or self.headers.get("X-SyncLab-Token")!=TOKEN or self.headers.get("Origin") not in (None,f"http://127.0.0.1:{PORT}"):return self.send({"error":"Local authorization required"},403)
         try:
             n=int(self.headers.get("Content-Length","0"))
+            action=urlsplit(self.path).path
+            if action=="/api/upload":
+                if self.headers.get("Content-Type")!="application/vnd.android.package-archive":raise ValueError("Upload a single APK")
+                if self.headers.get("Transfer-Encoding"):raise ValueError("Chunked uploads unsupported")
+                self.connection.settimeout(60)
+                with ST.lock:
+                    if ST.busy:raise RuntimeError("Wait for the current operation")
+                    ST.busy=True
+                try:
+                    meta=store_upload(self.rfile,n,self.headers.get("X-APK-Filename","app.apk"),UPLOADS,SDK)
+                    ST.message="APK inspected. Start emulator, then install and launch."
+                    return self.send(meta,201)
+                finally:
+                    with ST.lock:ST.busy=False
             if not 0<n<=8192:raise ValueError("Invalid request")
             d=json.loads(self.rfile.read(n));action=urlsplit(self.path).path
             if action=="/api/device/start":ST.task("Booting dedicated emulator…",lambda:(ST.start_device(),setattr(ST,"message","Dedicated emulator ready.")))
             elif action=="/api/device/stop":ST.task("Stopping owned session…",lambda:(ST.stop(),setattr(ST,"message","Stopped.")))
-            elif action=="/api/install":ST.task("Installing specified APK…",lambda:(ST.install(d["path"]),setattr(ST,"message","APK installed.")))
+            elif action=="/api/install":ST.task("Installing uploaded APK…",lambda:ST.install(d["id"]))
+            elif action=="/api/upload/delete":
+                with ST.lock:
+                    if ST.busy:raise RuntimeError("Wait for current operation")
+                    delete_upload(UPLOADS,d["id"])
             elif action=="/api/launch":ST.task("Launching activity…",lambda:(ST.launch(d["component"]),setattr(ST,"message","App launched.")))
             elif action=="/api/manual/start":ST.task("Starting local fault proxy…",lambda:ST.manual(d))
             elif action=="/api/manual/save":ST.task("Saving trace…",ST.manual_report)
