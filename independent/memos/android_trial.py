@@ -371,6 +371,12 @@ def run(binary, apk, output, port, repeats=1, observe_seconds=60):
                 # Write the report even if an accessibility selector or boot fails.
                 (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
                 try:
+                    if (
+                        studio.owns()
+                        and studio.active_app
+                        and studio.active_app["package"] == "me.mudkip.moememos"
+                    ):
+                        studio.adb("shell", "pm", "clear", "me.mudkip.moememos", timeout=20)
                     studio.stop()
                 finally:
                     server.terminate()
