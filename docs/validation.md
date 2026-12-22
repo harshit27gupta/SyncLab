@@ -1,26 +1,55 @@
 # Validation and evidence guide
 
-The maintained Python suites cover trace-derived candidate selection, one-shot response loss, backend-count verdicts, APK metadata/size validation, and bounded journey recording. Run all suites using the commands in the root README.
+## Published real Android experiments
 
-The local Studio workflow was exercised with the synthetic Android checkout fixture on a dedicated API 30 emulator. The following outcomes were observed against an independent SQLite-backed test service:
+All experiments use the unmodified, pinned Moe Memos Android 2.2.0 and Memos 26.11.3 releases, a fresh synthetic server per suite and a unique marker verified absent before each trial. The observation window is 20 seconds.
 
-| Build | Recorded clean capture | Clean replay | Lost-response replay |
-|---|---|---|---|
-| Buggy retry key | 1 stored, PASS | 1 stored, PASS | 2 stored, ASSERTION_FAILED |
-| Stable retry key | 1 stored, PASS | 1 stored, PASS | 1 stored, PASS |
+| Suite | Coverage | PASS | ASSERTION_FAILED | INCONCLUSIVE | Evidence |
+|---|---:|---:|---:|---:|---|
+| Local connection-close | 10 clean + 10 fault | 10 clean | 10 fault | 0 | [Original evidence](evidence/moememos-2.2.0/) |
+| Local keep-alive | 10 fault | 0 | 10 fault | 0 | [Original evidence](evidence/moememos-2.2.0-keepalive/) |
+| Hosted Actions #5 | 10 clean + 10 fault | 10 clean | 10 fault | 0 | [Original evidence](evidence/memos-hosted-run-51150759130/) |
 
-A lost-response replay produces two upstream POST attempts in both builds. Backend persistence distinguishes the vulnerable behavior from the fixed behavior. The original controlled fixture acceptance suite and trace-driven explorer are separate from these Studio workflow checks. No external production application was modified or targeted.
+Each clean trial persisted one note; each fault trial persisted two matching notes with distinct IDs. The first successful create response was withheld, and a second successful POST with the same request-body hash followed app sync GET requests. The keep-alive experiment records actual HTTP connection reuse: retry request #6 on a reused client connection in all ten trials, with upstream reuse too. The initial fault was on a fresh connection.
 
-The React production build was verified through a local Chromium smoke test, including changing saved reports and checking the matching transport timeline.
+[Actions run #5](https://github.com/harshit27gupta/SyncLab/actions/runs/51150759130) used source commit `b6c6dc2f4615723175db02ecef398ef91eeea2c7`, finished COMPLETE and published all 41 original files via commit `0256eee`. Artifacts were retained for 14 days (expiry 5 January 2027, 19:47 UTC). The Actions summary explicitly separates execution success from test verdicts. The automated hosted adapter is verified; the interactive WebRTC worker is not a deployed or performance-validated service.
 
-## Reproduce
+### Provenance and boundaries
 
-Build both flavors with `-PstudioPort=18777`, start the dedicated AVD setup once, build the React frontend, start `python3 studio/server.py` from the repository root, and leave Studio idle. Run:
+- Original local evidence is preserved exactly as produced; it did not record a source commit. The keep-alive suite stamped `721a9d7952a604300583675fd9d0569102b4698b` in its aggregate and every individual report. Hosted run #5 stamped its source commit in the aggregate; it predates individual commit stamping.
+- Previous schema versions' `single_ui_post`, `ui_actions` and `app_foreground` fields were fixed descriptions of the adapter path, not independently measured action logs. Preserve those originals, including their limitations. New schema 1.4 logs successful synthetic UI input events, derives the Post count, and records the actual resumed-package foreground check immediately before screenshot capture. These are harness-observed successful input commands, not proof of arbitrary human or app interactions. Source commit is stamped in every report.
+- A separate server-only calibration with a scripted retry does not establish Android behavior. The published suites use actual Android UI input and direct backend reads.
+- Evidence publication validates the pinned app/server, exact files, matching report digests, synthetic markers and credential patterns. It does not publish APKs, tokens, raw request bodies, login screenshots or databases.
+- No claim is made about a broader count of historical fixture trials without published original evidence. Fixture reproduction is described below.
+
+## Reproduce Moe Memos
+
+See the [adapter instructions](../independent/memos/README.md) for dependencies and commands.
+
+## Synthetic checkout fixture
+
+The included test fixture has intentionally buggy and stable retry-key flavors and a local synthetic SQLite service. To reproduce the Studio upload → record → replay → backend oracle workflow, follow the [fixture instructions](fixture.md), build both flavors with `-PstudioPort=18777`, configure the dedicated AVD, build the frontend, start `python3 studio/server.py` from the repository root, and leave Studio idle. Run:
 
 ```bash
 python3 scripts/verify_studio.py
 ```
 
-The script uses only the local Studio API, the two owned APKs, a temporary SQLite-backed fixture, and the dedicated emulator. It exercises the actual accessibility label and recorded coordinate, resets only its own ephemeral test database, checks direct server state, and stops the emulator. The complete verifier was run successfully for both clean and fault replays for each flavor. The one-click showcase separately reproduced the same four outcomes, with screenshots tied to each report. Do not point it at live services or an active device.
+The verifier exercises actual controls and checks independent state against the fixture's expected results. It resets only its own ephemeral database. Do not point it at live services or an active device. The fixture is separate from the published Moe Memos experiments.
 
-The generic backend oracle reports a count delta, not a universal semantic invariant. The developer must reset the real test app and backend between recorded replays. Internal third-party evidence is not part of the public source tree.
+## Unit and frontend checks
+
+```bash
+python3 -m unittest -v test_explorer
+python3 -m unittest discover -s independent -p 'test_*.py' -v
+python3 -m unittest discover -s independent/memos -p 'test_*.py' -v
+python3 -m unittest discover -s studio -p 'test_*.py' -v
+npm run lint --prefix frontend
+npm run format:check --prefix frontend
+npm test --prefix frontend
+npm run build --prefix frontend
+python3 -m pip install -r requirements-dev.txt
+ruff check
+ruff format --check
+```
+
+The generic backend oracle reports a count delta, not a universal semantic invariant. The developer must reset the test app and backend between recorded replays.

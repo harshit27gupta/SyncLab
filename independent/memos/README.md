@@ -1,21 +1,33 @@
 # Independent Moe Memos adapter
 
-Pinned app: [Moe Memos Android 2.2.0](https://github.com/mudkipme/MoeMemosAndroid/releases/tag/2.2.0). Pinned backend: [Memos 26.11.3](https://github.com/usememos/memos/releases/tag/26.11.3). APK and server binary remain outside the source repository. The test uses a disposable local SQLite data directory and synthetic account.
+Pinned app: [Moe Memos Android 2.2.0](https://github.com/mudkipme/MoeMemosAndroid/releases/tag/2.2.0) (APK SHA-256 `4e260f299c791548256b3ad9cc6631d9c7dea6c0b6b6ad388e6bb16f27d8ac24`). Pinned backend: [Memos 26.11.3](https://github.com/usememos/memos/releases/tag/26.11.3); select the binary for your OS and architecture and verify its upstream checksum. The APK and binary remain outside the source repository. The test uses a disposable local SQLite data directory and synthetic account.
 
-- `calibrate.py` runs the actual unmodified backend, drives a clean create then a fault + scripted retry, and checks note counts directly. This does **not** prove the Android app retries. 
-- `android_trial.py` uses the dedicated SyncLab emulator, APK ingestion and fault proxy to run one actual UI Post action in each trial. It checks server state independently of the app. The 60-second observation window is bounded. If no fault or mutation occurs, report INCONCLUSIVE. The UI adapter is based on the pinned release's accessibility labels; it needs validation on an actual Android target before claiming an app result.
-- [Hosted runner workflow example](../../docs/memos-android-workflow.example.yml) is intentionally inactive until its owner enables it; it is manually dispatched and bounded to 25 minutes. Verify GitHub Actions's included usage first. It uploads only synthetic reports and post-login screenshots. Neither APKs, generated credentials, device databases nor real notes belong in Git.
+- `calibrate.py` exercises the backend with a scripted retry; it does not prove Android app behavior.
+- `android_trial.py` uses the dedicated SyncLab emulator and actual app UI with accessibility selectors, independent server counts and a bounded observation window. It has completed the local and hosted trials below.
+- The [active GitHub Actions workflow](../../.github/workflows/memos-android.yml) is manually dispatched and bounded to 30 minutes for Android plus a separate five-minute publication job. [Run #5](https://github.com/harshit27gupta/SyncLab/actions/runs/51150759130) completed all 20 trials and both jobs successfully.
 
-## Repeat validation
+## Verified evidence
+
+| Environment | Clean verdicts | Fault verdicts | Published evidence |
+|---|---|---|---|
+| Local, close | 10 PASS | 10 ASSERTION_FAILED | [20 trials](../../docs/evidence/moememos-2.2.0/) |
+| Local, keep-alive | Not run | 10 ASSERTION_FAILED | [10 trials](../../docs/evidence/moememos-2.2.0-keepalive/) |
+| Linux KVM Actions #5 | 10 PASS | 10 ASSERTION_FAILED | [20 trials](../../docs/evidence/memos-hosted-run-51150759130/) |
+
+All fault failures were duplicate note persistence. See [the root-cause analysis](../../README.md#why-it-happens) and [validation/provenance](../../docs/validation.md) for limitations.
+
+## Reproduce
+
+Install the Android SDK and dedicated AVD as described in the [root README](../../README.md#run-locally). From a clean, committed checkout:
 
 ```bash
 python3 independent/memos/android_trial.py --binary /path/to/memos --apk /path/to/moememos-v2.2.0.apk --output /path/to/private-evidence --repeat 10 --observe-seconds 20
 ```
 
-This runs alternating clean/fault pairs against a fresh disposable server for the suite. Each trial has a unique note marker and verifies no matching note before its single Post; other synthetic notes may remain until teardown. Each trial writes a separate JSON report and screenshot, and the top-level report records the aggregate counts and completed coverage. If a trial cannot execute, it writes an inconclusive result and stops rather than claiming the remaining trials ran. The observation window is explicit.
+This runs alternating clean/fault pairs against a freshly bootstrapped disposable server for the suite. Every trial uses its own synthetic marker and verifies zero matching records before Post; previous synthetic notes may remain until teardown. Each trial writes JSON and an original screenshot. If a trial cannot execute, the report is INCONCLUSIVE and remaining trials are not claimed. Source commit is recorded in the aggregate and each new report; schema 1.4 measures successful driver actions and the resumed app check (earlier evidence is unchanged).
 
-The manually dispatched GitHub Actions workflow runs ten clean/fault pairs with a 20-second observation window. Its job summary separates harness completion from test verdicts: a successful workflow may contain assertion failures. Artifacts are retained for 14 days. After a complete suite, a separate, owner-only evidence publication job checks the pinned app/server, trial coverage, matching aggregate reports, synthetic note markers, PNG hashes and metadata, and credential patterns before committing only the validated 20 original screenshots and 21 reports under docs/evidence. No APK, database, login data or raw request bodies are published. A failed validation leaves the evidence uncommitted for review.
+The manually dispatched workflow uses the same 20-trial command, summarizes clean and fault verdicts separately from execution status, retains artifacts for 14 days and publishes only validated synthetic JSON and screenshots in an owner-dispatched publication job. No APKs, generated credentials, device databases or real notes belong in Git.
 
 ## Keep-alive experiment
 
-Run the separate fault-only experiment with `--repeat 10 --observe-seconds 20 --fault-only --keep-alive` and a separate output directory. The proxy permits persistent HTTP/1.1 on both legs when peers support it. Only the faulted response closes its client connection; trace fields identify actual reuse and whether the dropped response occurred on a reused connection. A configured policy alone is not evidence of reuse. New evidence includes the exact tested Git commit in the aggregate runner and every individual trial; tracked source must be committed before execution.
+Use `--repeat 10 --observe-seconds 20 --fault-only --keep-alive` and a different output directory. Persistent HTTP/1.1 is permitted on both legs when peers support it. A fault closes its client connection. All ten observed retries used a reused downstream connection (request #6), and the upstream connection was reused as well; the initial lost response was on a fresh socket. Testing a lost response on a pre-warmed socket is a separate experiment, not claimed here.
