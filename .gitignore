@@ -33,3 +33,6 @@ local.properties
 /android-post-exploration-regression.json
 /exploration-*.json
 /minimal-replay.json
+/independent/GROCY_FINDING.md
+/independent/TEST_PLAN.md
+/studio/VERIFICATION.md
