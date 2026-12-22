@@ -2,6 +2,29 @@
 
 **Mobile resilience testing, backed by real application state.**
 
+## Reproduced duplicate note in Moe Memos 2.2.0 (20 real Android trials)
+
+One tap on **Post**, a real Memos 26.11.3 backend, and an independent count of persisted notes after 20 seconds. In the fault scenario SyncLab forwards the create request, waits for the successful upstream response, then drops the client connection before delivering any response bytes.
+
+| Scenario | Trials | PASS (exactly one note) | Duplicate note persisted |
+|---|---:|---:|---:|
+| Clean | 10 | 10/10 | 0/10 |
+| Response lost after server commit | 10 | 0/10 | 10/10 |
+
+All ten faulted trials persisted two matching notes with distinct server IDs and matching request-body hashes. No scripted retry or second UI tap was used. This local run used a proxy that closes each connection; it does not establish behavior under keep-alive or other network models. The app and server releases were pinned; a fresh synthetic backend was used for the suite, with distinct note markers per trial.
+
+<img src="docs/evidence/moememos-2.2.0/01-fault/fault-after.png" width="300" alt="Original Android screenshot: two identical synthetic fault notes after one Post">
+
+[Aggregate JSON and all 20 original reports/screenshots](docs/evidence/moememos-2.2.0/) · [Setup and pinned inputs](independent/memos/README.md)
+
+Reproduce on a configured dedicated SyncLab Android emulator (replace the paths with the pinned upstream releases):
+
+```bash
+python3 independent/memos/android_trial.py --binary /path/to/memos --apk /path/to/moememos-v2.2.0.apk --output /tmp/synclab-memos-evidence --repeat 10 --observe-seconds 20
+```
+
+The original local evidence is preserved byte-for-byte; its runner did not yet stamp a source commit. New reports record the tested commit, rather than retroactively assigning one to old evidence.
+
 Network failures don't always mean an operation failed. A server may successfully create an order while its response is lost, causing a mobile client to retry and accidentally create a duplicate. SyncLab helps developers make that failure reproducible, inspect network evidence, and verify whether the real backend state still satisfies an invariant.
 
 SyncLab is a local Android developer tool, not a UI testing mock. Its MVP owns a dedicated Android emulator, accepts a trusted APK, records a UI journey, discovers successful mutation endpoints, injects a chosen response-loss fault, and checks a configurable backend assertion. No production credentials or data should be used.

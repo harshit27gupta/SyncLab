@@ -1,0 +1,178 @@
+{
+  "mode": "fault",
+  "single_ui_post": true,
+  "before_persisted": 0,
+  "expected_persisted": 1,
+  "actual_persisted": 2,
+  "fault_fired": true,
+  "fault_spec": {
+    "method": "POST",
+    "path": "/api/memos",
+    "occurrence": 1
+  },
+  "observation_seconds": 20.116,
+  "ui_actions": [
+    "open new memo",
+    "enter synthetic note",
+    "tap Post once"
+  ],
+  "verdict": "ASSERTION_FAILED",
+  "reason": "The independent backend count differs from one note.",
+  "ui_observations": {
+    "app_foreground": true,
+    "note_text_visible": true,
+    "sync_warning_visible": false
+  },
+  "verdict_scope": "One observed note creation and backend consistency over the sampled window.",
+  "timeline": [
+    {
+      "elapsed_seconds": 2.016,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 4.031,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 6.046,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 8.055,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 10.07,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 12.084,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 14.096,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 16.103,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 18.111,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    },
+    {
+      "elapsed_seconds": 20.116,
+      "persisted": 2,
+      "distinct_record_ids": [
+        "memos/J9JZVHgmqUjhtaq4aaTz2L",
+        "memos/RmFiBpygYPVsqEuWMhXKBW"
+      ]
+    }
+  ],
+  "events": [
+    {
+      "seq": 1,
+      "elapsed_ms": 8017.307,
+      "method": "POST",
+      "path": "/api/memos",
+      "upstream_status": 200,
+      "request_sha256": "4edf3d5780e162e602883344dd1da9881dd70c31602da57662cfc07968764fbd",
+      "action": "withheld_2xx"
+    },
+    {
+      "seq": 2,
+      "elapsed_ms": 8066.656,
+      "method": "GET",
+      "path": "/api/instance/profile",
+      "upstream_status": 200,
+      "request_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "action": "forwarded"
+    },
+    {
+      "seq": 3,
+      "elapsed_ms": 8080.98,
+      "method": "GET",
+      "path": "/api/auth/me",
+      "upstream_status": 200,
+      "request_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "action": "forwarded"
+    },
+    {
+      "seq": 4,
+      "elapsed_ms": 8084.419,
+      "method": "GET",
+      "path": "/api/users/synclab/settings/GENERAL",
+      "upstream_status": 200,
+      "request_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "action": "forwarded"
+    },
+    {
+      "seq": 5,
+      "elapsed_ms": 8093.857,
+      "method": "GET",
+      "path": "/api/memos",
+      "upstream_status": 200,
+      "request_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "action": "forwarded"
+    },
+    {
+      "seq": 6,
+      "elapsed_ms": 8096.821,
+      "method": "GET",
+      "path": "/api/memos",
+      "upstream_status": 200,
+      "request_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "action": "forwarded"
+    },
+    {
+      "seq": 7,
+      "elapsed_ms": 8135.439,
+      "method": "POST",
+      "path": "/api/memos",
+      "upstream_status": 200,
+      "request_sha256": "4edf3d5780e162e602883344dd1da9881dd70c31602da57662cfc07968764fbd",
+      "action": "forwarded"
+    }
+  ],
+  "evidence": "fault-after.png",
+  "evidence_sha256": "39cdf3173a1a854b265dbce4599fbf293a9a3c1902e6f77baeb7e8b460f5bb9e",
+  "note": "SyncLab-fault-5966af699c382ea4",
+  "repeat_index": 10
+}
