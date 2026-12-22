@@ -13,8 +13,9 @@ Pinned app: [Moe Memos Android 2.2.0](https://github.com/mudkipme/MoeMemosAndroi
 | Local, close | 10 PASS | 10 ASSERTION_FAILED | [20 trials](../../docs/evidence/moememos-2.2.0/) |
 | Local, keep-alive | Not run | 10 ASSERTION_FAILED | [10 trials](../../docs/evidence/moememos-2.2.0-keepalive/) |
 | Linux KVM Actions #5 | 10 PASS | 10 ASSERTION_FAILED | [20 trials](../../docs/evidence/memos-hosted-run-51150759130/) |
+| Linux KVM Actions #6 (schema 1.4) | 10 PASS | 10 ASSERTION_FAILED | [20 trials](../../docs/evidence/memos-hosted-run-51156412298/) |
 
-All first 50 trials predate measured UI actions. The strengthened gate was run retrospectively against these three original datasets, including the explicit fault-only suite; all passed. All fault failures were duplicate note persistence. See [the root-cause analysis](../../README.md#why-it-happens) and [validation/provenance](../../docs/validation.md) for limitations.
+The first 50 trials predate measured UI actions. Run #6 added 20 measured schema 1.4 trials; the post-drain final sample and common clock in schema 1.5 are not yet tested on real Android. The strengthened gate was run retrospectively against all four original datasets, including the explicit fault-only suite; all passed. All fault failures were duplicate note persistence. See [the root-cause analysis](../../README.md#why-it-happens) and [validation/provenance](../../docs/validation.md) for limitations.
 
 ## Reproduce
 

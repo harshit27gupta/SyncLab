@@ -11,8 +11,9 @@ One synthetic note creation via the Android UI against Memos 26.11.3, with a 20-
 | Local, connection close | 10/10 | 0/10 | 10/10 | [20 trials](docs/evidence/moememos-2.2.0/) |
 | Local, keep-alive enabled | — | 0/10 | 10/10 | [10 fault trials](docs/evidence/moememos-2.2.0-keepalive/) |
 | GitHub Actions Linux KVM, run #5 | 10/10 | 0/10 | 10/10 | [20 trials](docs/evidence/memos-hosted-run-51150759130/) · [Actions summary](https://github.com/harshit27gupta/SyncLab/actions/runs/51150759130) |
+| GitHub Actions Linux KVM, run #6 (schema 1.4) | 10/10 | 0/10 | 10/10 | [20 trials](docs/evidence/memos-hosted-run-51156412298/) · [Actions summary](https://github.com/harshit27gupta/SyncLab/actions/runs/51156412298) |
 
-The first 50 trials completed before measured UI action logging; every fault trial persisted two notes with distinct server IDs. All three original datasets passed the strengthened evidence gate retrospectively; originals remain unchanged. The keep-alive run observed a retry on a reused connection in all ten trials, but the dropped response itself was on a fresh connection. A green Actions tick means the harness completed, not that no bug was found. See [validation and evidence provenance](docs/validation.md).
+The first 50 trials completed before measured UI action logging; run #6 adds 20 schema 1.4 trials with measured UI actions. Every fault trial in all four sets persisted two notes with distinct server IDs. All four datasets passed the strengthened evidence gate retrospectively; originals remain unchanged. Run #6 predates the newer schema 1.5 post-drain final server sample, which has not yet been exercised in a real Android run. The keep-alive run observed a retry on a reused connection in all ten trials, but the dropped response itself was on a fresh connection. A green Actions tick means the harness completed, not that no bug was found. See [validation and evidence provenance](docs/validation.md).
 
 <img src="docs/evidence/moememos-2.2.0/01-fault/fault-after.png" width="300" alt="Original Android screenshot of two identical synthetic notes">
 
