@@ -13,8 +13,10 @@ def candidates(events):
 class Recorder:
     def __init__(self,app,trace_offset):
         self.app=app;self.trace_offset=trace_offset;self.started=self.last=time.monotonic();self.steps=[]
-    def add(self,action,args):
+    def check_limit(self):
         if len(self.steps)>=MAX_STEPS or time.monotonic()-self.started>MAX_DURATION:raise RuntimeError("Journey limit reached; stop and save recording")
+    def add(self,action,args):
+        self.check_limit()
         now=time.monotonic();self.steps.append({"action":action,"args":args,"delay":round(min(now-self.last,MAX_DELAY),2)});self.last=now
     def save(self,folder,events):
         if not self.steps:raise RuntimeError("Record at least one UI action")

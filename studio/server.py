@@ -108,7 +108,8 @@ class Studio:
         if not any(re.search(r"\b"+re.escape(self.active_app["package"])+r"/",line) for line in resumed):
             raise RuntimeError("Uploaded app is not in the foreground; restore the app before continuing")
     def input_action(self,action,args,record=True):
-        if record and self.recorder:self.foreground()
+        if record and self.recorder:
+            self.recorder.check_limit();self.foreground()
         else:
             self.check()
             if not self.owns():raise RuntimeError("No owned emulator")
@@ -142,6 +143,7 @@ class Studio:
         if self.active_app!=d["app"]:raise RuntimeError("Install and launch the exact recorded APK first")
         self.foreground()
         if self.recorder:raise RuntimeError("Stop recording before replay")
+        if self.mode:raise RuntimeError("Save current proxy trace before replay")
         mode=cfg.get("mode")
         if mode=="clean":cfg["method"]=None;cfg["path"]=None;cfg["occurrence"]=1
         elif mode=="fault":
@@ -151,7 +153,9 @@ class Studio:
         else:raise ValueError("Choose clean or fault replay")
         self.manual(cfg)
         try:
+            started=time.monotonic()
             for step in d["steps"]:
+                if time.monotonic()-started>180:raise RuntimeError("Replay timed out")
                 time.sleep(step["delay"])
                 self.foreground()
                 self.input_action(step["action"],step["args"],record=False)
