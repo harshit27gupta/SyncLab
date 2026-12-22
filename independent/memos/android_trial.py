@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "studio"))
 from apk_upload import store_upload  # noqa: E402
 from calibrate import matching, request  # noqa: E402
+from repeats import persist_trial, schedule, summarize  # noqa: E402
 from server import SDK, UPLOADS, Studio  # noqa: E402
 
 APK_SHA256 = "4e260f299c791548256b3ad9cc6631d9c7dea6c0b6b6ad388e6bb16f27d8ac24"
@@ -151,7 +152,7 @@ def evaluate_trial(mode, fault_fired, events, persisted, note_visible):
     return "PASS", "One note visible on Android and exactly one persisted note at observation end."
 
 
-def trial(studio, ui, port, access, mode, output):
+def trial(studio, ui, port, access, mode, output, observe_seconds=60):
     note = f"SyncLab-{mode}-{secrets.token_hex(8)}"
     before = matching(port, access, note)
     if before:
@@ -172,7 +173,7 @@ def trial(studio, ui, port, access, mode, output):
     ui.click("Post")
     started = time.monotonic()
     timeline = []
-    for _ in range(30):
+    for _ in range((observe_seconds + 1) // 2):
         time.sleep(2)
         ids = matching(port, access, note)
         timeline.append(
@@ -231,12 +232,15 @@ def trial(studio, ui, port, access, mode, output):
     }
 
 
-def run(binary, apk, output, port):
+def run(binary, apk, output, port, repeats=1, observe_seconds=60):
+    planned = schedule(repeats)
+    if not 10 <= observe_seconds <= 120:
+        raise ValueError("Observation window must be 10–120 seconds")
     if hashlib.sha256(apk.read_bytes()).hexdigest() != APK_SHA256:
         raise ValueError("APK digest differs from official pinned release")
     output.mkdir(parents=True, exist_ok=True)
     report = {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "started_at": utc_now(),
         "runner": {
             "github_run_id": os.environ.get("GITHUB_RUN_ID"),
@@ -248,7 +252,10 @@ def run(binary, apk, output, port):
         "server": "Memos 26.11.3",
         "apk_sha256": APK_SHA256,
         "trials": [],
-        "coverage": {"planned": ["clean", "fault"], "completed": [], "ui_trials": 0},
+        "coverage": {"planned": len(planned), "completed": [], "ui_trials": 0},
+        "repeat_count_per_mode": repeats,
+        "observation_seconds_requested": observe_seconds,
+        "isolation": "Fresh disposable server for the suite; unique synthetic marker and zero matching records before each trial.",
         "status": "INCONCLUSIVE",
     }
     studio = Studio()
@@ -321,16 +328,31 @@ def run(binary, apk, output, port):
                 stage = "app_login"
                 login(ui, pat)
                 studio.stop_proxy()
-                for mode in ("clean", "fault"):
-                    stage = mode + "_trial"
-                    report["trials"].append(trial(studio, ui, port, access, mode, output))
-                    report["coverage"]["completed"].append(mode)
+                for index, mode in planned:
+                    stage = f"{index:02d}-{mode}_trial"
+                    folder = output / f"{index:02d}-{mode}"
+                    folder.mkdir(exist_ok=True)
+                    try:
+                        result = trial(studio, ui, port, access, mode, folder, observe_seconds)
+                    except Exception as exc:
+                        result = {
+                            "verdict": "INCONCLUSIVE",
+                            "error": type(exc).__name__,
+                            "reason": "Trial did not complete; further trials stopped",
+                        }
+                        report["trials"].append(persist_trial(output, index, mode, result))
+                        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+                        raise
+                    report["trials"].append(persist_trial(output, index, mode, result))
+                    report["coverage"]["completed"].append(f"{index:02d}-{mode}")
                     report["coverage"]["ui_trials"] += 1
-                    if mode == "clean" and report["trials"][-1]["verdict"] != "PASS":
-                        report["status"] = "INCONCLUSIVE"
-                        break
-                else:
-                    report["status"] = "COMPLETE"
+                    report["summary"] = summarize(report["trials"], repeats)
+                    (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+                    print(
+                        f"{index:02d} {mode}: {result['verdict']} ({result['actual_persisted']} persisted)",
+                        flush=True,
+                    )
+                report["status"] = "COMPLETE"
             except Exception as exc:
                 # Never capture the login screen or raw XML; it may contain a test token.
                 report["error"] = type(exc).__name__
@@ -345,6 +367,7 @@ def run(binary, apk, output, port):
                 report["status"] = "INCONCLUSIVE"
             finally:
                 report["finished_at"] = utc_now()
+                report["summary"] = summarize(report["trials"], repeats)
                 # Write the report even if an accessibility selector or boot fails.
                 (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
                 try:
@@ -360,8 +383,22 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repeat", type=int, default=1, help="Number of clean/fault pairs, 1–20")
+    parser.add_argument(
+        "--observe-seconds",
+        type=int,
+        default=60,
+        help="Bounded observation per trial, 10–120 seconds",
+    )
     args = parser.parse_args()
-    result = run(args.binary.resolve(), args.apk.resolve(), args.output, 5230)
+    result = run(
+        args.binary.resolve(),
+        args.apk.resolve(),
+        args.output,
+        5230,
+        args.repeat,
+        args.observe_seconds,
+    )
     print(json.dumps({"status": result["status"], "trials": len(result["trials"])}))
     if result["status"] != "COMPLETE":
         sys.exit(1)
