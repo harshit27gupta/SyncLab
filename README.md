@@ -10,7 +10,7 @@ SyncLab is a local Android developer tool, not a UI testing mock. Its MVP owns a
 
 ```mermaid
 flowchart LR
-  UI[Browser Studio] -->|Local control API| S[Python Studio coordinator]
+  UI[React / Vite Studio] -->|Local control API| S[Python Studio coordinator]
   S --> U[APK upload / manifest inspector]
   S --> D[Dedicated AVD and ADB]
   U --> D
@@ -28,7 +28,7 @@ flowchart LR
 
 | Layer | Responsibility |
 |---|---|
-| Studio UI | APK selection, device preview, fault configuration, journey recorder, reports |
+| Studio UI (React, Vite, JavaScript, HTML, CSS) | APK selection, device preview, fault configuration, journey recorder, reports |
 | Local coordinator | Validates control requests; owns dedicated emulator lifecycle; manages jobs |
 | APK ingestion | Bounded upload, manifest inspection via Android SDK, SHA-256, detected launcher |
 | Device bridge | ADB scoped to SyncLab_Test_API30 (emulator-5590), screenshot/tap/text/back |
@@ -48,15 +48,17 @@ flowchart LR
 
 ## Getting started
 
-Requirements: Python 3.10+, Android SDK platform-tools, emulator, command-line tools, API 30 Google APIs system image matching host architecture, and Android SDK build-tools (aapt). Mac is the tested host. On a different host set ANDROID_HOME to the SDK path.
+Requirements: Node.js 22.12+, npm, Python 3.10+, Android SDK platform-tools, emulator, command-line tools, API 30 Google APIs system image matching host architecture, and Android SDK build-tools (aapt). Mac is the tested host. On a different host set ANDROID_HOME to the SDK path.
 
 ```bash
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 ./scripts/setup-avd.sh
+npm ci --prefix frontend
+npm run build --prefix frontend
 python3 studio/server.py
 ```
 
-Open **http://127.0.0.1:18778**. Studio only binds to loopback. Never expose the control API or proxy to the internet.
+Open **http://127.0.0.1:18778**. Studio serves the built React frontend directly. For development, see the [frontend guide](frontend/README.md). Studio only binds to loopback. Never expose the control API or proxy to the internet.
 
 ### Test your own app
 
@@ -79,10 +81,10 @@ Use JDK 21 (Android Studio bundled JDK works) and Gradle 9.4.1 with Android SDK 
 cd android
 gradle :app:assembleBuggyDebug :app:assembleFixedDebug -PstudioPort=18777
 cd ..
-python3 studio/fixture_backend.py
+python3 studio/server.py
 ```
 
-The fixture backend's local default port is 18779; set it in Studio; point the oracle at `/test/orders`, list key `orders`, delta 1. Upload either APK from `android/app/build/outputs/apk/`. Use **Place order**, restart app between trials, and reset the fixture backend with the documented local reset endpoint. The intentionally buggy build changes its idempotency key on retry; the fixed build keeps it stable.
+Click **Run comparison demo** to execute clean and fault trials against both locally built APKs. Studio creates its own temporary test backend, records a real checkout journey, collects evidence and stops its dedicated emulator. For manual testing, start `python3 studio/fixture_backend.py` in a separate terminal. The fixture backend's local default port is 18779; set it in Studio; point the oracle at `/test/orders`, list key `orders`, delta 1. Upload either APK from `android/app/build/outputs/apk/`. Use **Place order**, restart app between trials, and reset the fixture backend with the documented local reset endpoint. The intentionally buggy build changes its idempotency key on retry; the fixed build keeps it stable.
 
 The existing command-line acceptance and exploration harness expects the default proxy port 8765, so build without `-PstudioPort` when running those tests. See [Studio setup details](studio/README.md) for commands.
 
@@ -96,6 +98,14 @@ The local repository also contains optional test-adapter source for an independe
 python3 -m unittest -v test_explorer
 python3 -m unittest discover -s independent -p 'test_*.py' -v
 python3 -m unittest discover -s studio -p 'test_*.py' -v
+npm run lint --prefix frontend
+npm run format:check --prefix frontend
+npm test --prefix frontend
+npm run build --prefix frontend
+# Optional Python development tools:
+python3 -m pip install -r requirements-dev.txt
+ruff check
+ruff format --check
 ```
 
 The local Android acceptance harness has two debug builds and independently reads the server's persisted synthetic state. 55 original Android acceptance trials plus 25 exploration and 8 regression trials matched the defined expectations (88 controlled fixture trials total); the isolated independent-app experiment was separate. The [CI workflow example](docs/ci-workflow.example.yml) can be activated separately; real Android tests require a local SDK and emulator and are not represented as cloud CI results. See [validation and reproduction](docs/validation.md) for the Studio upload → record → replay → oracle workflow.
@@ -108,4 +118,4 @@ The local Android acceptance harness has two debug builds and independently read
 - Coordinate-based journey replay is not universally deterministic; the current generic backend oracle is an unauthenticated local JSON count, not a general consistency checker.
 - Automatic mutation suggestions are trace-derived, not AI discovery of every possible edge case. iOS, generalized assertions, distributed device pools and richer network fault models are future work.
 
-Local uploads, recordings, reports, binaries, credentials, runtime databases and emulator state are excluded from Git.
+Local uploads, recordings, reports, binaries, credentials, runtime databases and emulator state are excluded from Git. The repository contains readable component source, not generated/minified JavaScript bundles.

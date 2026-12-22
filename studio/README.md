@@ -2,12 +2,17 @@
 Run on the Mac with the existing SyncLab AVD and fixture:
 ```sh
 cd ~/SyncLab
+npm ci --prefix frontend
+npm run build --prefix frontend
 python3 studio/server.py
 ```
 Open http://127.0.0.1:18778. Stop the terminal process with Ctrl-C. None of the test evidence is published on the public prototype.
 
-## Real app proof
-Click **Run clean control** or **Run lost-response test**. Studio boots only SyncLab_Test_API30/emulator-5590, starts the synthetic local Grocy server & HTTP fault proxy, launches the already installed upstream Grocy app, taps a single Save with a unique note, checks direct server state, writes a JSON report, and stops the lab and emulator. Existing Grocy credentials and seeded database remain local (not included in checkpoints). For setup see ../independent/GROCY_FINDING.md.
+## First-run comparison
+Build both fixture flavors with `-PstudioPort=18777` as described in the root README. Click **Run comparison demo**. Studio executes four actual Android trials (clean and lost-response for each build), independently checks the synthetic backend count and saves screenshot evidence. It stops its own emulator and backend when done.
+
+## Optional independent app adapter
+Click **Run clean control** or **Run lost-response test** only if the independent upstream APK and local test backend have already been set up. Studio boots only SyncLab_Test_API30/emulator-5590, starts the synthetic local Grocy server & HTTP fault proxy, launches the already installed upstream Grocy app, taps a single Save with a unique note, checks direct server state, writes a JSON report, and stops the lab and emulator. Existing Grocy credentials and seeded database remain local (not included in checkpoints). The optional adapter expects the upstream app installed and logged in to the synthetic local backend. Refer to upstream installation documentation; no third-party source, credentials or test database is included.
 
 ## Your own debug app
 1. Start the dedicated emulator. Upload a local APK, inspect its metadata, then install and launch the detected activity.

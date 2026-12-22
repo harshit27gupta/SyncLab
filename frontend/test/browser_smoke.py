@@ -7,10 +7,10 @@ The test uses temporary synthetic report JSON only, never a running emulator.
 import http.server
 import json
 import os
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import threading
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from playwright.sync_api import sync_playwright
 
